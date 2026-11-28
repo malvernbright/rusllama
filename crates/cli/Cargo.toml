@@ -1,0 +1,17 @@
+[package]
+name = "rusllama"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rusllama"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+rusllama-hardware.workspace = true
+rusllama-catalog.workspace = true
+rusllama-fit.workspace = true
+rusllama-registry.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "rusllama-fit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+rusllama-hardware.workspace = true
+rusllama-catalog.workspace = true

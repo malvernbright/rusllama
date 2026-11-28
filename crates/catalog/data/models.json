@@ -1,0 +1,354 @@
+[
+ {
+  "id": "qwen3-0.6b",
+  "name": "Qwen3 0.6B",
+  "family": "Qwen3",
+  "params_b": 0.6,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "Qwen/Qwen3-0.6B-GGUF",
+  "file_pattern": "Qwen3-0.6B-{QUANT}.gguf",
+  "quants": [
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen3-1.7b",
+  "name": "Qwen3 1.7B",
+  "family": "Qwen3",
+  "params_b": 1.7,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "Qwen/Qwen3-1.7B-GGUF",
+  "file_pattern": "Qwen3-1.7B-{QUANT}.gguf",
+  "quants": [
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen3-4b",
+  "name": "Qwen3 4B",
+  "family": "Qwen3",
+  "params_b": 4.0,
+  "active_params_b": null,
+  "layers": 36,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "Qwen/Qwen3-4B-GGUF",
+  "file_pattern": "Qwen3-4B-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen3-8b",
+  "name": "Qwen3 8B",
+  "family": "Qwen3",
+  "params_b": 8.2,
+  "active_params_b": null,
+  "layers": 36,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "Qwen/Qwen3-8B-GGUF",
+  "file_pattern": "Qwen3-8B-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen3-30b-a3b",
+  "name": "Qwen3 30B-A3B (MoE)",
+  "family": "Qwen3",
+  "params_b": 30.5,
+  "active_params_b": 3.3,
+  "layers": 48,
+  "kv_heads": 4,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+  "file_pattern": "Qwen3-30B-A3B-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "llama-3.2-1b-instruct",
+  "name": "Llama 3.2 1B Instruct",
+  "family": "Llama",
+  "params_b": 1.24,
+  "active_params_b": null,
+  "layers": 16,
+  "kv_heads": 8,
+  "head_dim": 64,
+  "max_context": 131072,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+  "file_pattern": "Llama-3.2-1B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "llama-3.2-3b-instruct",
+  "name": "Llama 3.2 3B Instruct",
+  "family": "Llama",
+  "params_b": 3.21,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 131072,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+  "file_pattern": "Llama-3.2-3B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "llama-3.1-8b-instruct",
+  "name": "Llama 3.1 8B Instruct",
+  "family": "Llama",
+  "params_b": 8.03,
+  "active_params_b": null,
+  "layers": 32,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 131072,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+  "file_pattern": "Meta-Llama-3.1-8B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen2.5-1.5b-instruct",
+  "name": "Qwen2.5 1.5B Instruct",
+  "family": "Qwen2.5",
+  "params_b": 1.54,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 2,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general"
+  ],
+  "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+  "file_pattern": "qwen2.5-1.5b-instruct-{quant}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen2.5-3b-instruct",
+  "name": "Qwen2.5 3B Instruct",
+  "family": "Qwen2.5",
+  "params_b": 3.09,
+  "active_params_b": null,
+  "layers": 36,
+  "kv_heads": 2,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general"
+  ],
+  "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+  "file_pattern": "qwen2.5-3b-instruct-{quant}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen2.5-7b-instruct",
+  "name": "Qwen2.5 7B Instruct",
+  "family": "Qwen2.5",
+  "params_b": 7.62,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 4,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+  "file_pattern": "Qwen2.5-7B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen2.5-coder-3b-instruct",
+  "name": "Qwen2.5 Coder 3B Instruct",
+  "family": "Qwen2.5",
+  "params_b": 3.09,
+  "active_params_b": null,
+  "layers": 36,
+  "kv_heads": 2,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "coding"
+  ],
+  "repo": "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF",
+  "file_pattern": "Qwen2.5-Coder-3B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "qwen2.5-coder-7b-instruct",
+  "name": "Qwen2.5 Coder 7B Instruct",
+  "family": "Qwen2.5",
+  "params_b": 7.62,
+  "active_params_b": null,
+  "layers": 28,
+  "kv_heads": 4,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "coding"
+  ],
+  "repo": "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+  "file_pattern": "Qwen2.5-Coder-7B-Instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "phi-3.5-mini-instruct",
+  "name": "Phi 3.5 Mini Instruct",
+  "family": "Phi",
+  "params_b": 3.82,
+  "active_params_b": null,
+  "layers": 32,
+  "kv_heads": 32,
+  "head_dim": 96,
+  "max_context": 131072,
+  "tags": [
+   "general",
+   "reasoning"
+  ],
+  "repo": "bartowski/Phi-3.5-mini-instruct-GGUF",
+  "file_pattern": "Phi-3.5-mini-instruct-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "gemma-2-2b-it",
+  "name": "Gemma 2 2B Instruct",
+  "family": "Gemma",
+  "params_b": 2.61,
+  "active_params_b": null,
+  "layers": 26,
+  "kv_heads": 4,
+  "head_dim": 256,
+  "max_context": 8192,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/gemma-2-2b-it-GGUF",
+  "file_pattern": "gemma-2-2b-it-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ },
+ {
+  "id": "mistral-7b-instruct-v0.3",
+  "name": "Mistral 7B Instruct v0.3",
+  "family": "Mistral",
+  "params_b": 7.25,
+  "active_params_b": null,
+  "layers": 32,
+  "kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 32768,
+  "tags": [
+   "general"
+  ],
+  "repo": "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+  "file_pattern": "Mistral-7B-Instruct-v0.3-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M",
+   "Q5_K_M",
+   "Q6_K",
+   "Q8_0"
+  ]
+ }
+]
