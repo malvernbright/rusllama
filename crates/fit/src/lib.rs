@@ -90,7 +90,7 @@ pub fn evaluate(model: &Model, q: &QuantSpec, hw: &HardwareProfile, opts: &FitOp
     let ctx = opts.context.min(model.max_context);
 
     // --- memory ---
-    let weights_gb = model.params_b * q.bits_per_weight / 8.0;
+    let weights_gb = model.weights_gb(q);
     // fp16 K and V caches
     let kv_bytes = 2.0 * model.layers as f64 * model.kv_heads as f64 * model.head_dim as f64
         * ctx as f64 * 2.0;
@@ -111,7 +111,8 @@ pub fn evaluate(model: &Model, q: &QuantSpec, hw: &HardwareProfile, opts: &FitOp
     };
 
     // --- speed (memory-bandwidth bound; MoE only streams active experts) ---
-    let active_gb = model.active_params_b.unwrap_or(model.params_b) * q.bits_per_weight / 8.0;
+    // bytes streamed per token: active params × effective bytes/param of this file
+    let active_gb = model.active_params_b.unwrap_or(model.params_b) * (weights_gb / model.params_b);
     let efficiency = if hw.cpu.has("avx512f") {
         0.65
     } else if hw.cpu.has("avx2") || hw.cpu.has("dotprod") {
@@ -121,7 +122,7 @@ pub fn evaluate(model: &Model, q: &QuantSpec, hw: &HardwareProfile, opts: &FitOp
     } else {
         0.35
     };
-    let tok_s = hw.memory.bandwidth_gbps / active_gb * efficiency;
+    let tok_s = hw.memory.bandwidth_gbps / active_gb * efficiency * hw.speed_calibration;
     let speed_label = if tok_s >= 10.0 {
         "fast"
     } else if tok_s >= 5.0 {

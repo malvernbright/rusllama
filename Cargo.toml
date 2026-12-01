@@ -18,6 +18,7 @@ rusllama-hardware = { path = "crates/hardware" }
 rusllama-catalog = { path = "crates/catalog" }
 rusllama-fit = { path = "crates/fit" }
 rusllama-registry = { path = "crates/registry" }
+rusllama-engine = { path = "crates/engine", default-features = false }
 
 [profile.release]
 opt-level = 3

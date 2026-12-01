@@ -17,6 +17,9 @@
   "file_pattern": "Qwen3-0.6B-{QUANT}.gguf",
   "quants": [
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen3:0.6b"
   ]
  },
  {
@@ -37,6 +40,9 @@
   "file_pattern": "Qwen3-1.7B-{QUANT}.gguf",
   "quants": [
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen3:1.7b"
   ]
  },
  {
@@ -60,6 +66,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen3:4b"
   ]
  },
  {
@@ -83,6 +92,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen3:8b"
   ]
  },
  {
@@ -106,6 +118,10 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen3:30b",
+   "qwen3:30b-a3b"
   ]
  },
  {
@@ -128,6 +144,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "llama3.2:1b"
   ]
  },
  {
@@ -150,6 +169,10 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "llama3.2:3b",
+   "llama3.2"
   ]
  },
  {
@@ -172,6 +195,10 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "llama3.1:8b",
+   "llama3.1"
   ]
  },
  {
@@ -194,6 +221,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen2.5:1.5b"
   ]
  },
  {
@@ -216,6 +246,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen2.5:3b"
   ]
  },
  {
@@ -238,6 +271,10 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen2.5:7b",
+   "qwen2.5"
   ]
  },
  {
@@ -260,6 +297,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen2.5-coder:3b"
   ]
  },
  {
@@ -282,6 +322,10 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "qwen2.5-coder:7b",
+   "qwen2.5-coder"
   ]
  },
  {
@@ -305,6 +349,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "phi3.5"
   ]
  },
  {
@@ -327,6 +374,9 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "gemma2:2b"
   ]
  },
  {
@@ -349,6 +399,38 @@
    "Q5_K_M",
    "Q6_K",
    "Q8_0"
+  ],
+  "aliases": [
+   "mistral:7b",
+   "mistral"
   ]
+ },
+ {
+  "id": "gpt-oss-20b",
+  "name": "gpt-oss 20B (MoE)",
+  "family": "gpt-oss",
+  "params_b": 20.9,
+  "active_params_b": 3.6,
+  "layers": 24,
+  "kv_heads": 8,
+  "head_dim": 64,
+  "max_context": 131072,
+  "tags": [
+   "general",
+   "reasoning",
+   "coding"
+  ],
+  "repo": "unsloth/gpt-oss-20b-GGUF",
+  "file_pattern": "gpt-oss-20b-{QUANT}.gguf",
+  "quants": [
+   "Q4_K_M"
+  ],
+  "aliases": [
+   "gpt-oss:20b",
+   "gpt-oss"
+  ],
+  "file_sizes_gb": {
+   "Q4_K_M": 11.6
+  }
  }
 ]

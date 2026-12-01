@@ -1,3 +1,5 @@
+mod chat;
+
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rusllama_fit::{Estimate, FitOptions, UseCase};
@@ -59,6 +61,41 @@ enum Cmd {
         /// Catalog id, optionally with quantization: qwen3-4b or qwen3-4b:Q5_K_M
         model: Option<String>,
     },
+    /// Chat with a downloaded model (id, alias, id:quant, or a .gguf path)
+    Chat {
+        model: String,
+        /// Context window in tokens
+        #[arg(long, default_value_t = 4096)]
+        ctx: u32,
+        #[arg(long)]
+        system: Option<String>,
+        #[arg(long, default_value_t = 0.7)]
+        temp: f32,
+        #[arg(long, default_value_t = 1024)]
+        max_tokens: usize,
+        /// Ask one question and exit
+        #[arg(short, long)]
+        prompt: Option<String>,
+        /// Use the built-in echo backend (development)
+        #[arg(long, hide = true)]
+        mock: bool,
+        /// Show llama.cpp log output
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Measure real tokens/sec for a downloaded model
+    Bench {
+        model: String,
+        #[arg(long, default_value_t = 64)]
+        tokens: usize,
+        #[arg(long, default_value_t = 2048)]
+        ctx: u32,
+        /// Save the measured/estimated ratio and apply it to all estimates
+        #[arg(long)]
+        calibrate: bool,
+        #[arg(long)]
+        verbose: bool,
+    },
     /// List downloaded models
     List,
     /// Delete a downloaded model
@@ -107,6 +144,10 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Pull { model } => pull(model)?,
+        Cmd::Chat { model, ctx, system, temp, max_tokens, prompt, mock, verbose } => {
+            chat::cmd_chat(chat::ChatArgs { model, ctx, system, temp, max_tokens, prompt, mock, verbose })?
+        }
+        Cmd::Bench { model, tokens, ctx, calibrate, verbose } => chat::cmd_bench(model, ctx, tokens, calibrate, verbose)?,
         Cmd::List => list(),
         Cmd::Rm { model } => rm(&model)?,
         Cmd::Info { model, context, ram } => {
@@ -150,6 +191,9 @@ fn print_hw(hw: &HardwareProfile) {
     println!("  Memory bandwidth  {:.1} GB/s ({})", hw.memory.bandwidth_gbps,
         if hw.memory.bandwidth_measured { "measured" } else { "default estimate" });
     println!("  Disk    {:.1} GB free", hw.free_disk_gb);
+    if (hw.speed_calibration - 1.0).abs() > 1e-9 {
+        println!("  Speed calibration  {:.2}× (from `rusllama bench --calibrate`)", hw.speed_calibration);
+    }
     println!("  GPU     {}", match &hw.gpu { Some(g) => format!("{} ({:.1} GB)", g.name, g.vram_gb), None => "none (CPU mode)".into() });
 }
 
@@ -204,10 +248,7 @@ fn pull(arg: Option<String>) -> Result<()> {
             (m, top.quant.clone(), false)
         }
         Some(spec) => {
-            let (id, q) = match spec.split_once(':') {
-                Some((i, q)) => (i.to_string(), Some(q.to_string())),
-                None => (spec.clone(), None),
-            };
+            let (id, q) = rusllama_catalog::split_spec(&spec);
             let found = rusllama_catalog::find(&models, &id);
             let m = match found.as_slice() {
                 [] => bail!("no model matches '{id}' (see `rusllama recommend`)"),
@@ -307,7 +348,7 @@ fn pull(arg: Option<String>) -> Result<()> {
     } else {
         println!("Note: the server gave no checksum, so integrity was not verified.");
     }
-    println!("(`chat` arrives with the inference engine, which is the next milestone.)");
+    println!("Next: `rusllama chat {}`", model.id);
     Ok(())
 }
 
@@ -324,10 +365,15 @@ fn list() {
 }
 
 fn rm(spec: &str) -> Result<()> {
-    let (id, q) = match spec.split_once(':') {
-        Some((i, q)) => (i, Some(q)),
-        None => (spec, None),
+    let (name, q) = rusllama_catalog::split_spec(spec);
+    // accept aliases like gpt-oss:20b as well as catalog ids
+    let models = rusllama_catalog::load();
+    let id = match rusllama_catalog::find(&models, &name).as_slice() {
+        [m] => m.id.clone(),
+        _ => name.clone(),
     };
+    let id = id.as_str();
+    let q = q.as_deref();
     let store = rusllama_registry::Store::open();
     let found = store.find(id, q);
     match found.as_slice() {

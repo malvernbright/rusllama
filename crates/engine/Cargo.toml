@@ -1,0 +1,12 @@
+[package]
+name = "rusllama-engine"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["llama"]
+llama = ["dep:llama-cpp-2"]
+
+[dependencies]
+anyhow.workspace = true
+llama-cpp-2 = { version = "0.1", optional = true }

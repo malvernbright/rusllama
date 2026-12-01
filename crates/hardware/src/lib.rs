@@ -39,6 +39,13 @@ pub struct HardwareProfile {
     pub memory: MemoryInfo,
     pub free_disk_gb: f64,
     pub gpu: Option<GpuInfo>,
+    /// Multiplier applied to estimated tok/s, learned by `rusllama bench --calibrate`.
+    #[serde(default = "one")]
+    pub speed_calibration: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 impl CpuInfo {
@@ -85,7 +92,11 @@ impl HardwareProfile {
         HardwareProfile {
             os: format!(
                 "{} {}",
-                System::name().unwrap_or_else(|| std::env::consts::OS.into()),
+                match System::name() {
+                    Some(n) if n == "Darwin" => "macOS".to_string(),
+                    Some(n) => n,
+                    None => std::env::consts::OS.to_string(),
+                },
                 System::os_version().unwrap_or_default()
             )
             .trim()
@@ -99,6 +110,7 @@ impl HardwareProfile {
             },
             free_disk_gb: free_disk_gb(),
             gpu: None,
+            speed_calibration: load_calibration().unwrap_or(1.0),
         }
     }
 }
@@ -158,6 +170,12 @@ struct BandwidthCache {
 }
 
 fn bandwidth(threads: usize, available_gb: f64, refresh: bool) -> (f64, bool) {
+    // Manual override (GB/s), handy for "what if" runs and testing.
+    if let Some(v) = std::env::var("RUSLLAMA_BANDWIDTH").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if v > 0.0 {
+            return (v, true);
+        }
+    }
     if !refresh {
         if let Some(c) = load_cache(threads) {
             return (c, true);
@@ -281,6 +299,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calibration_round_trip() {
+        let dir = std::env::temp_dir().join(format!("rusllama-test-{}", std::process::id()));
+        std::env::set_var("XDG_CACHE_HOME", &dir);
+        std::env::set_var("HOME", &dir); // macOS uses $HOME/Library/Caches
+        clear_calibration();
+        assert_eq!(load_calibration(), None);
+        save_calibration(0.62).unwrap();
+        assert_eq!(load_calibration(), Some(0.62));
+        save_calibration(500.0).unwrap(); // implausible values are ignored on load
+        assert_eq!(load_calibration(), None);
+        clear_calibration();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn parses_vm_stat() {
         let sample = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n\
 Pages free:                               100000.\n\
@@ -290,5 +323,38 @@ Pages speculative:                         50000.\n";
         let gb = parse_vm_stat(sample).unwrap();
         // (100000 + 800000 + 50000) * 4096 bytes ≈ 3.62 GiB
         assert!((gb - 3.62).abs() < 0.01, "got {gb}");
+    }
+}
+
+
+// ---------- speed calibration (measured tok/s ÷ raw estimate) ----------
+
+fn calibration_path() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join("rusllama").join("calibration.json"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct CalibrationFile {
+    ratio: f64,
+}
+
+fn load_calibration() -> Option<f64> {
+    let s = std::fs::read_to_string(calibration_path()?).ok()?;
+    let c: CalibrationFile = serde_json::from_str(&s).ok()?;
+    (c.ratio.is_finite() && c.ratio > 0.05 && c.ratio < 20.0).then_some(c.ratio)
+}
+
+pub fn save_calibration(ratio: f64) -> std::io::Result<PathBuf> {
+    let p = calibration_path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "no cache dir"))?;
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&p, serde_json::to_string(&CalibrationFile { ratio })?)?;
+    Ok(p)
+}
+
+pub fn clear_calibration() {
+    if let Some(p) = calibration_path() {
+        let _ = std::fs::remove_file(p);
     }
 }
