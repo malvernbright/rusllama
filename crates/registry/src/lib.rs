@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod pull;
+
 // ---------------------------------------------------------------- locations
 
 /// `$RUSLLAMA_HOME` or `~/.rusllama`.
@@ -393,4 +395,42 @@ pub fn sha256_file(p: &Path) -> Result<String> {
         h.update(&buf[..n]);
     }
     Ok(format!("{:x}", h.finalize()))
+}
+
+
+// ------------------------------------------------------ resolving local models
+
+/// A model file on disk, ready to load.
+#[derive(Debug, Clone)]
+pub struct ModelRef {
+    pub path: PathBuf,
+    pub model_id: Option<String>,
+    pub quant: Option<String>,
+    /// Short human-readable name.
+    pub label: String,
+}
+
+/// Accepts a path to a .gguf file, or a downloaded model: id, alias, or id:quant.
+pub fn resolve_local(spec: &str) -> Result<ModelRef> {
+    let p = Path::new(spec);
+    if spec.ends_with(".gguf") && p.exists() {
+        let label = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| spec.into());
+        return Ok(ModelRef { path: p.to_path_buf(), model_id: None, quant: None, label });
+    }
+    let (name, q) = rusllama_catalog::split_spec(spec);
+    let models = rusllama_catalog::load();
+    let id = match rusllama_catalog::find(&models, &name).as_slice() {
+        [m] => m.id.clone(),
+        _ => name.clone(),
+    };
+    let store = Store::open();
+    match store.find(&id, q.as_deref()).first() {
+        Some(m) => Ok(ModelRef {
+            path: m.path.clone(),
+            model_id: Some(m.meta.model_id.clone()),
+            quant: Some(m.meta.quant.clone()),
+            label: format!("{} ({})", m.meta.model_name, m.meta.quant),
+        }),
+        None => bail!("'{spec}' is not downloaded. Run `rusllama pull {spec}` first (see `rusllama list`)."),
+    }
 }

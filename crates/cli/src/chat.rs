@@ -1,41 +1,14 @@
 //! `chat` and `bench` commands.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use rusllama_engine::{Backend, ChatMessage, GenParams, LoadOptions, MockBackend};
 use rusllama_fit::FitOptions;
 use rusllama_hardware::HardwareProfile;
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
-pub struct ModelRef {
-    pub path: PathBuf,
-    pub model_id: Option<String>,
-    pub quant: Option<String>,
-}
-
-/// Accepts a path to a .gguf file, or a downloaded model: id, alias, or id:quant.
-pub fn resolve_model(spec: &str) -> Result<ModelRef> {
-    let p = Path::new(spec);
-    if spec.ends_with(".gguf") && p.exists() {
-        return Ok(ModelRef { path: p.to_path_buf(), model_id: None, quant: None });
-    }
-    let (name, q) = rusllama_catalog::split_spec(spec);
-    let models = rusllama_catalog::load();
-    let id = match rusllama_catalog::find(&models, &name).as_slice() {
-        [m] => m.id.clone(),
-        _ => name.clone(),
-    };
-    let store = rusllama_registry::Store::open();
-    match store.find(&id, q.as_deref()).first() {
-        Some(m) => Ok(ModelRef {
-            path: m.path.clone(),
-            model_id: Some(m.meta.model_id.clone()),
-            quant: Some(m.meta.quant.clone()),
-        }),
-        None => bail!("'{spec}' is not downloaded. Run `rusllama pull {spec}` first (see `rusllama list`)."),
-    }
-}
+use rusllama_registry::{resolve_local as resolve_model, ModelRef};
 
 fn load_backend(r: &ModelRef, ctx: u32, mock: bool, verbose: bool) -> Result<(Box<dyn Backend>, HardwareProfile)> {
     let hw = HardwareProfile::detect(false);
@@ -101,7 +74,7 @@ pub struct ChatArgs {
 }
 
 pub fn cmd_chat(a: ChatArgs) -> Result<()> {
-    let r = if a.mock { ModelRef { path: PathBuf::new(), model_id: None, quant: None } } else { resolve_model(&a.model)? };
+    let r = if a.mock { ModelRef { path: PathBuf::new(), model_id: None, quant: None, label: String::new() } } else { resolve_model(&a.model)? };
     let (mut backend, _hw) = load_backend(&r, a.ctx, a.mock, a.verbose)?;
     let params = GenParams { max_tokens: a.max_tokens, temperature: a.temp, ..Default::default() };
 

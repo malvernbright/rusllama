@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RusLlama</title>
+<style>
+:root{--bg:#fff;--panel:#f6f6f4;--text:#1d1d1b;--muted:#6b6b66;--line:#e4e4df;--accent:#c2410c;--accent-text:#fff;--user:#efeee9;--code:#f1f0ec;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--panel:#1d1d1b;--text:#ecece8;--muted:#9a9a93;--line:#2c2c29;--accent:#ea7a45;--accent-text:#161615;--user:#262624;--code:#242422;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex}
+button,select,textarea,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:6px 12px}
+button:hover{border-color:var(--muted)}
+button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+#side{width:250px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px;gap:8px;flex:none}
+#side h1{font-size:16px;margin:2px 4px 6px;letter-spacing:.2px}
+#chats{overflow:auto;flex:1;display:flex;flex-direction:column;gap:2px}
+.chat-item{padding:7px 9px;border-radius:7px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;justify-content:space-between;gap:6px}
+.chat-item:hover{background:var(--user)}
+.chat-item.active{background:var(--user);font-weight:600}
+.chat-item .x{color:var(--muted);visibility:hidden}
+.chat-item:hover .x{visibility:visible}
+#foot{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+#top{display:flex;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#top .grow{flex:1}
+select{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:260px}
+label.tog{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
+#msgs{flex:1;overflow:auto;padding:20px 0}
+.wrap{max-width:780px;margin:0 auto;padding:0 18px}
+.msg{margin:0 0 18px}
+.msg .who{font-size:12px;color:var(--muted);margin-bottom:3px}
+.msg.user .body{background:var(--user);border-radius:12px;padding:9px 13px;display:inline-block;white-space:pre-wrap;max-width:100%}
+.body p{margin:.4em 0}.body ul,.body ol{margin:.4em 0;padding-left:1.4em}
+.body pre{background:var(--code);padding:10px 12px;border-radius:8px;overflow:auto;font-size:13px}
+.body code{background:var(--code);padding:1px 4px;border-radius:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
+.body pre code{background:none;padding:0}
+.body a{color:var(--accent)}
+.body h1,.body h2,.body h3{margin:.7em 0 .3em;font-size:1.05em}
+.sources{margin-top:8px;font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:2px}
+.sources a{color:var(--muted)}
+.meta{font-size:12px;color:var(--muted);margin-top:4px}
+.note{font-size:12.5px;color:var(--muted);font-style:italic;margin:2px 0}
+#composer{padding:10px 0 16px;border-top:1px solid var(--line)}
+#composer .wrap{display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;resize:none;max-height:200px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 12px;outline:none}
+textarea:focus{border-color:var(--accent)}
+#empty{color:var(--muted);text-align:center;margin-top:12vh}
+#empty h2{color:var(--text);margin-bottom:4px}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--text);padding:0;width:min(640px,94vw);max-height:86vh}
+dialog::backdrop{background:#0006}
+dialog .in{padding:16px 18px;overflow:auto;max-height:84vh}
+dialog h3{margin:0 0 8px}
+.row{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.row .info{flex:1;min-width:0}.row .sub{font-size:12px;color:var(--muted)}
+.bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:5px}
+.bar i{display:block;height:100%;width:0;background:var(--accent)}
+.field{display:flex;flex-direction:column;gap:3px;margin:10px 0;font-size:13px;color:var(--muted)}
+.field input,.field textarea{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 9px;color:var(--text)}
+.pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--user);color:var(--muted)}
+@media (max-width:720px){#side{display:none}}
+</style>
+</head>
+<body>
+<aside id="side">
+  <h1>RusLlama</h1>
+  <button id="newChat" class="primary">+ New chat</button>
+  <div id="chats"></div>
+  <div id="foot"><div id="engine">No model loaded</div><button id="free" disabled>Free memory</button></div>
+</aside>
+<div id="main">
+  <div id="top">
+    <select id="model" title="Model"></select>
+    <button id="models">Models…</button>
+    <label class="tog" title="Search the web and ground the answer in the results"><input type="checkbox" id="web"> Web search</label>
+    <span class="grow"></span>
+    <button id="settings">Settings</button>
+  </div>
+  <div id="msgs"><div class="wrap" id="list"></div></div>
+  <div id="composer"><div class="wrap">
+    <textarea id="input" rows="1" placeholder="Message RusLlama…  (Enter to send, Shift+Enter for a new line)"></textarea>
+    <button id="send" class="primary">Send</button>
+  </div></div>
+</div>
+
+<dialog id="dlgModels"><div class="in">
+  <h3>Models</h3>
+  <div id="sysline" class="sub" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+  <div id="modelList"></div>
+  <div style="text-align:right;margin-top:12px"><button data-close>Close</button></div>
+</div></dialog>
+
+<dialog id="dlgSettings"><div class="in">
+  <h3>Settings</h3>
+  <div class="field">System prompt<textarea id="sSystem" rows="3" placeholder="Optional instructions for every conversation"></textarea></div>
+  <div class="field">Temperature <span id="tVal"></span><input type="range" id="sTemp" min="0" max="1.5" step="0.05"></div>
+  <div class="field">Max reply tokens<input type="number" id="sMax" min="16" max="8192" step="16"></div>
+  <div class="sub" style="font-size:12px;color:var(--muted)">Chats are stored only in this browser. The date is always given to the model; web search is off unless you turn it on.</div>
+  <div style="text-align:right;margin-top:12px"><button data-close class="primary">Done</button></div>
+</div></dialog>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- tiny, safe markdown renderer (escapes everything first) ---------- */
+function md(src, sources) {
+  const blocks = [];
+  src = String(src).replace(/\u0000/g, '').replace(/```[^\n`]*\n?([\s\S]*?)(```|$)/g, (_, code) => {
+    blocks.push('<pre><code>' + esc(code.replace(/\n$/, '')) + '</code></pre>');
+    return '\u0000' + (blocks.length - 1) + '\u0000';
+  });
+  const inline = t => esc(t)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\[(\d{1,2})\]/g, (m, n) => sources && sources[n - 1]
+      ? '<a href="' + esc(sources[n - 1].url) + '" target="_blank" rel="noopener noreferrer">[' + n + ']</a>' : m);
+  const out = []; let list = null, para = [];
+  const flushPara = () => { if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; } };
+  const flushList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
+  for (const line of src.split('\n')) {
+    let m;
+    if (/^\u0000\d+\u0000$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim()); }
+    else if ((m = line.match(/^(#{1,3})\s+(.*)$/))) { flushPara(); flushList(); out.push('<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>'); }
+    else if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { flushPara(); if (list !== 'ul') { flushList(); out.push('<ul>'); list = 'ul'; } out.push('<li>' + inline(m[1]) + '</li>'); }
+    else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { flushPara(); if (list !== 'ol') { flushList(); out.push('<ol>'); list = 'ol'; } out.push('<li>' + inline(m[1]) + '</li>'); }
+    else if (line.trim() === '') { flushPara(); flushList(); }
+    else { flushList(); para.push(line); }
+  }
+  flushPara(); flushList();
+  return out.join('').replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+}
+
+/* ---------- state ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+let chats = store.get('rl.chats', []);
+let cur = store.get('rl.cur', null);
+let cfg = Object.assign({ system: '', temp: 0.7, max: 1024, web: false, model: '' }, store.get('rl.cfg', {}));
+let busy = false, ctrl = null, downloaded = [];
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const chat = () => chats.find(c => c.id === cur);
+function ensureChat() { if (!chat()) { const c = { id: uid(), title: 'New chat', messages: [] }; chats.unshift(c); cur = c.id; save(); } return chat(); }
+function save() { store.set('rl.chats', chats.slice(0, 60)); store.set('rl.cur', cur); store.set('rl.cfg', cfg); }
+
+/* ---------- rendering ---------- */
+function renderChats() {
+  const el = $('#chats'); el.innerHTML = '';
+  for (const c of chats) {
+    const d = document.createElement('div');
+    d.className = 'chat-item' + (c.id === cur ? ' active' : '');
+    d.innerHTML = '<span>' + esc(c.title) + '</span><span class="x" title="Delete">✕</span>';
+    d.onclick = e => {
+      if (e.target.classList.contains('x')) { chats = chats.filter(x => x.id !== c.id); if (cur === c.id) cur = chats[0] ? chats[0].id : null; save(); renderChats(); renderMsgs(); return; }
+      if (busy) return; cur = c.id; save(); renderChats(); renderMsgs();
+    };
+    el.appendChild(d);
+  }
+}
+function msgHtml(m) {
+  if (m.role === 'user') return '<div class="msg user"><div class="who">You</div><div class="body">' + esc(m.content) + '</div></div>';
+  let h = '<div class="msg assistant"><div class="who">RusLlama</div>';
+  if (m.status) h += '<div class="note">' + esc(m.status) + '</div>';
+  h += '<div class="body">' + (m.content ? md(m.content, m.sources) : (m.pending ? '<span class="note">…</span>' : '')) + '</div>';
+  if (m.sources && m.sources.length) h += '<div class="sources">' + m.sources.map((s, i) => '<div>[' + (i + 1) + '] <a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.title) + '</a></div>').join('') + '</div>';
+  if (m.error) h += '<div class="meta" style="color:#c0392b">' + esc(m.error) + '</div>';
+  if (m.stats) h += '<div class="meta">' + m.stats.gen_tokens + ' tokens · ' + m.stats.gen_tps.toFixed(1) + ' tok/s' + (m.stats.reused_tokens ? ' · ' + m.stats.reused_tokens + ' prompt tokens cached' : '') + (m.stopped ? ' · stopped' : '') + '</div>';
+  return h + '</div>';
+}
+function renderMsgs(stick) {
+  const box = $('#msgs'), c = chat(), list = $('#list');
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (!c || !c.messages.length) {
+    list.innerHTML = '<div id="empty"><h2>What can I help with?</h2><div>Running locally on your machine.' + (downloaded.length ? '' : '<br><br>No model yet — click <b>Models…</b> to download one.') + '</div></div>';
+    return;
+  }
+  list.innerHTML = c.messages.map(msgHtml).join('');
+  if (stick || near) box.scrollTop = box.scrollHeight;
+}
+function setBusy(b) { busy = b; $('#send').textContent = b ? 'Stop' : 'Send'; $('#send').classList.toggle('primary', !b); }
+
+/* ---------- chat ---------- */
+async function readSSE(res, onEvent) {
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+      const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+      if (data) { let ev; try { ev = JSON.parse(data); } catch { continue; } onEvent(ev); }
+    }
+  }
+}
+async function send() {
+  if (busy) { if (ctrl) ctrl.abort(); return; }
+  const text = $('#input').value.trim(); if (!text) return;
+  const c = ensureChat();
+  if (!c.messages.length) c.title = text.slice(0, 40);
+  c.messages.push({ role: 'user', content: text });
+  const a = { role: 'assistant', content: '', pending: true };
+  c.messages.push(a);
+  $('#input').value = ''; autosize(); save(); renderChats(); renderMsgs(true); setBusy(true);
+  ctrl = new AbortController();
+  const history = c.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+  if (cfg.system.trim()) history.unshift({ role: 'system', content: cfg.system.trim() });
+  try {
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+      body: JSON.stringify({ model: cfg.model || undefined, messages: history, temperature: cfg.temp, max_tokens: cfg.max, web_search: cfg.web }) });
+    if (!res.ok) { let msg = res.status + ''; try { msg = (await res.json()).error.message; } catch {} throw new Error(msg); }
+    await readSSE(res, ev => {
+      if (ev.type === 'status') a.status = ev.text;
+      else if (ev.type === 'sources') { a.sources = ev.sources; a.status = ''; }
+      else if (ev.type === 'token') { a.content += ev.text; a.status = ''; }
+      else if (ev.type === 'done') a.stats = ev.stats;
+      else if (ev.type === 'error') a.error = ev.message;
+      renderMsgs();
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') a.stopped = true; else a.error = e.message || String(e);
+  }
+  a.pending = false; a.status = ''; ctrl = null; setBusy(false); save(); renderMsgs(); pollStatus();
+}
+
+/* ---------- models ---------- */
+async function loadModels() {
+  const j = await (await fetch('/api/models')).json();
+  downloaded = j.downloaded || [];
+  const sel = $('#model'); sel.innerHTML = '';
+  for (const m of downloaded) { const o = document.createElement('option'); o.value = m.spec; o.textContent = m.name + ' · ' + m.quant; sel.appendChild(o); }
+  if (!downloaded.length) { const o = document.createElement('option'); o.textContent = 'No models downloaded'; o.value = ''; sel.appendChild(o); }
+  if (downloaded.some(m => m.spec === cfg.model)) sel.value = cfg.model; else { cfg.model = downloaded[0] ? downloaded[0].spec : ''; sel.value = cfg.model; }
+  renderMsgs();
+  return j;
+}
+const gb = n => (n / 1e9).toFixed(2) + ' GB';
+async function openModels() {
+  $('#dlgModels').showModal();
+  const [sys, j] = await Promise.all([fetch('/api/system').then(r => r.json()), loadModels()]);
+  const h = sys.hardware;
+  if (h) $('#sysline').textContent = h.cpu.brand + ' · ' + h.cpu.physical_cores + ' cores · ' + h.memory.available_gb.toFixed(1) + ' GB RAM free · ' + h.memory.bandwidth_gbps.toFixed(1) + ' GB/s';
+  const el = $('#modelList');
+  let html = '';
+  if (j.downloaded.length) html += '<div class="sub" style="font-size:12px;color:var(--muted)">DOWNLOADED</div>' + j.downloaded.map(m => '<div class="row"><div class="info">' + esc(m.name) + ' <span class="pill">' + esc(m.quant) + '</span><div class="sub">' + gb(m.size_bytes) + '</div></div></div>').join('');
+  html += '<div class="sub" style="font-size:12px;color:var(--muted);margin-top:12px">RECOMMENDED FOR THIS MACHINE</div>';
+  html += j.recommended.map(r => '<div class="row" data-spec="' + esc(r.spec) + '"><div class="info">' + esc(r.model_name) + ' <span class="pill">' + esc(r.quant) + '</span> <span class="pill">' + esc(r.level) + '</span><div class="sub">~' + r.total_gb.toFixed(1) + ' GB RAM · ~' + r.tok_s.toFixed(1) + ' tok/s (' + esc(r.speed_label) + ')</div><div class="bar" hidden><i></i></div><div class="sub st"></div></div>' + (r.downloaded ? '<span class="pill">downloaded</span>' : '<button class="pull">Download</button>') + '</div>').join('');
+  el.innerHTML = html;
+  el.querySelectorAll('button.pull').forEach(b => b.onclick = () => pull(b.closest('.row'), b));
+}
+async function pull(row, btn) {
+  btn.disabled = true; const bar = row.querySelector('.bar'), fill = bar.querySelector('i'), st = row.querySelector('.st');
+  bar.hidden = false; st.textContent = 'Starting…';
+  try {
+    const res = await fetch('/api/pull', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: row.dataset.spec }) });
+    if (!res.ok) { let m = res.status + ''; try { m = (await res.json()).error.message; } catch {} throw new Error(m); }
+    let failed = null;
+    await readSSE(res, ev => {
+      if (ev.type === 'file') st.textContent = ev.file + ' (' + gb(ev.size) + ')';
+      else if (ev.type === 'progress') { fill.style.width = (100 * ev.downloaded / ev.total).toFixed(1) + '%'; st.textContent = gb(ev.downloaded) + ' / ' + gb(ev.total) + ' · ' + (ev.bps / 1e6).toFixed(1) + ' MB/s'; }
+      else if (ev.type === 'verifying') st.textContent = 'Verifying checksum…';
+      else if (ev.type === 'done') { fill.style.width = '100%'; st.textContent = ev.already ? 'Already downloaded' : 'Done' + (ev.verified ? ' · checksum verified' : ''); cfg.model = ev.spec; save(); }
+      else if (ev.type === 'error') failed = ev.message;
+    });
+    if (failed) throw new Error(failed);
+    await loadModels();
+  } catch (e) { st.textContent = 'Error: ' + (e.message || e); btn.disabled = false; }
+}
+
+/* ---------- engine status ---------- */
+async function pollStatus() {
+  if (document.hidden) return;
+  try {
+    const e = (await (await fetch('/api/status')).json()).engine;
+    $('#engine').textContent = e.loaded_label ? (e.busy ? 'Generating · ' : 'Loaded · ') + e.loaded_label + (e.unload_in_secs != null ? ' · frees in ' + Math.ceil(e.unload_in_secs / 60) + ' min' : '') : 'No model in memory';
+    $('#free').disabled = !e.loaded_label || e.busy;
+  } catch {}
+}
+
+/* ---------- wiring ---------- */
+function autosize() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
+$('#input').addEventListener('input', autosize);
+$('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$('#send').onclick = send;
+$('#newChat').onclick = () => { if (busy) return; cur = null; save(); renderChats(); renderMsgs(); $('#input').focus(); };
+$('#model').onchange = e => { cfg.model = e.target.value; save(); };
+$('#web').onchange = e => { cfg.web = e.target.checked; save(); };
+$('#models').onclick = openModels;
+$('#free').onclick = async () => { await fetch('/api/unload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); setTimeout(pollStatus, 300); };
+$('#settings').onclick = () => { $('#sSystem').value = cfg.system; $('#sTemp').value = cfg.temp; $('#tVal').textContent = cfg.temp; $('#sMax').value = cfg.max; $('#dlgSettings').showModal(); };
+$('#sSystem').oninput = e => { cfg.system = e.target.value; save(); };
+$('#sTemp').oninput = e => { cfg.temp = +e.target.value; $('#tVal').textContent = cfg.temp; save(); };
+$('#sMax').oninput = e => { cfg.max = Math.max(16, +e.target.value || 1024); save(); };
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+
+(async function init() {
+  $('#web').checked = cfg.web;
+  try {
+    const s = await (await fetch('/api/system')).json();
+    if (!s.web.enabled) { cfg.web = false; $('#web').checked = false; $('#web').disabled = true; $('#web').parentElement.title = 'Web search is disabled on this server (--no-web)'; }
+  } catch {}
+  renderChats(); await loadModels(); renderMsgs(true); pollStatus();
+  setInterval(pollStatus, 10000);
+  if (!downloaded.length) openModels();
+})();
+</script>
+</body>
+</html>

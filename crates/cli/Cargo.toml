@@ -13,6 +13,7 @@ llama = ["rusllama-engine/llama"]
 
 [dependencies]
 rusllama-engine.workspace = true
+rusllama-server.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true

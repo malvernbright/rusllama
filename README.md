@@ -12,7 +12,7 @@ Run LLMs locally, sized to your machine. CPU-first; GPU support comes later.
 | `cli`      | `system`, `recommend`, `info`, `pull`, `list`, `rm` | done |
 | `registry` | Hugging Face downloads (resumable, SHA-256 verified), local model store | done |
 | `engine`   | `Backend` trait + llama.cpp backend (KV-cache reuse across turns) | done |
-| `server`   | axum, OpenAI-compatible API | next |
+| `server`   | axum: OpenAI-compatible API, embedded web UI, web-search grounding, idle unload | done |
 
 ## Usage
 
@@ -53,6 +53,29 @@ rusllama bench llama3.2:1b --calibrate    # measure real tok/s, correct all esti
 Build requirements for the llama.cpp backend: `cmake`, a C/C++ compiler and `clang`/libclang
 (Arch: `sudo pacman -S --needed cmake base-devel clang`). The first build compiles llama.cpp
 (several minutes). Build without it via `cargo build --no-default-features`.
+
+### Web UI + API
+
+```sh
+rusllama serve                       # http://127.0.0.1:8080  (UI at /, API at /v1)
+rusllama serve --port 9000 --idle-secs 120 --no-web
+```
+
+- **UI**: a single 20 KB HTML file embedded in the binary: chat history (stored in your browser),
+  model picker, download manager with progress, settings, "Free memory" button. No framework, no
+  build step, no external requests.
+- **API**: `GET /v1/models`, `POST /v1/chat/completions` (streaming and not) work with OpenAI clients:
+  set the base URL to `http://127.0.0.1:8080/v1`. Extension field `"web_search": true` grounds the answer.
+- **Light by design**: nothing is loaded until the first request; the model is unloaded after
+  `--idle-secs` (default 300) of inactivity; idle server is ~25 MB RAM and 0% CPU.
+- **Current information**: the model is always told today's date. With the *Web search* toggle on,
+  the last question is searched, the top pages are read, and the model answers from the results with
+  `[1]` citations. Provider: DuckDuckGo by default; set `RUSLLAMA_SEARXNG_URL=https://your-searx` or
+  `BRAVE_API_KEY=...` for something sturdier; `--no-web` disables it. If search fails the chat
+  continues without it and says so.
+- **Security**: binds to 127.0.0.1; rejects foreign `Host`/`Origin` headers (DNS-rebinding and
+  cross-site requests); page fetching refuses local/private addresses. There is no authentication,
+  so do not expose it with `--host 0.0.0.0` on an untrusted network.
 
 `--rebench` re-runs the memory bandwidth benchmark (cached in the user cache dir).
 

@@ -11,3 +11,6 @@ dirs.workspace = true
 ureq = "2.9"
 sha2 = "0.10"
 url = "=2.5.0"
+rusllama-catalog.workspace = true
+rusllama-fit.workspace = true
+rusllama-hardware.workspace = true

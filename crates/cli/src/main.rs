@@ -96,6 +96,24 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Start the web UI and OpenAI-compatible API server
+    Serve {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+        /// Context window for loaded models
+        #[arg(long, default_value_t = 4096)]
+        ctx: u32,
+        /// Unload the model after this many idle seconds (frees RAM)
+        #[arg(long, default_value_t = 300)]
+        idle_secs: u64,
+        /// Disable the optional web-search feature entirely
+        #[arg(long)]
+        no_web: bool,
+        #[arg(long)]
+        verbose: bool,
+    },
     /// List downloaded models
     List,
     /// Delete a downloaded model
@@ -148,6 +166,18 @@ fn main() -> Result<()> {
             chat::cmd_chat(chat::ChatArgs { model, ctx, system, temp, max_tokens, prompt, mock, verbose })?
         }
         Cmd::Bench { model, tokens, ctx, calibrate, verbose } => chat::cmd_bench(model, ctx, tokens, calibrate, verbose)?,
+        Cmd::Serve { host, port, ctx, idle_secs, no_web, verbose } => {
+            let hw = HardwareProfile::detect(false);
+            rusllama_server::run(rusllama_server::Config {
+                host,
+                port,
+                ctx,
+                threads: hw.cpu.physical_cores as i32,
+                idle: std::time::Duration::from_secs(idle_secs),
+                web: !no_web,
+                verbose,
+            })?
+        }
         Cmd::List => list(),
         Cmd::Rm { model } => rm(&model)?,
         Cmd::Info { model, context, ram } => {
@@ -232,80 +262,34 @@ fn human(bytes: u64) -> String {
 }
 
 fn pull(arg: Option<String>) -> Result<()> {
+    use rusllama_registry::pull as rp;
     use std::io::Write;
     let hw = HardwareProfile::detect(false);
-    let models = rusllama_catalog::load();
-    let opts = FitOptions::default();
 
-    let (model, quant_name, explicit_quant) = match arg {
-        None => {
-            let recs = rusllama_fit::recommend(&models, &hw, &opts);
-            let Some(top) = recs.first() else {
-                bail!("no model fits this machine's available RAM; try `rusllama recommend` for details")
-            };
-            println!("No model given. Best fit for this machine: {} ({})", top.model_name, top.quant);
-            let m = models.iter().find(|m| m.id == top.model_id).unwrap();
-            (m, top.quant.clone(), false)
-        }
-        Some(spec) => {
-            let (id, q) = rusllama_catalog::split_spec(&spec);
-            let found = rusllama_catalog::find(&models, &id);
-            let m = match found.as_slice() {
-                [] => bail!("no model matches '{id}' (see `rusllama recommend`)"),
-                [m] => *m,
-                many => bail!("'{id}' is ambiguous: {}", many.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ")),
-            };
-            match q {
-                Some(q) => {
-                    if !m.quants.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
-                        bail!("{} is not available as {q}; options: {}", m.id, m.quants.join(", "));
-                    }
-                    (m, q.to_uppercase(), true)
-                }
-                None => {
-                    let best = rusllama_fit::evaluate_all_quants(m, &hw, &opts)
-                        .into_iter()
-                        .find(|e| e.level != rusllama_fit::FitLevel::WontFit)
-                        .ok_or_else(|| anyhow::anyhow!(
-                            "{} does not fit in {:.1} GB of available RAM at any quantization", m.name, hw.memory.available_gb))?;
-                    (m, best.quant, false)
-                }
-            }
-        }
-    };
-
-    let spec = rusllama_catalog::quant(&quant_name).ok_or_else(|| anyhow::anyhow!("unknown quantization {quant_name}"))?;
-    let est = rusllama_fit::evaluate(model, spec, &hw, &opts);
-    println!("Model:   {} ({})", model.name, quant_name);
+    let plan = rp::plan(arg.as_deref(), &hw)?;
+    if plan.auto_picked {
+        println!("No model given. Best fit for this machine: {} ({})", plan.model.name, plan.quant);
+    }
+    let est = &plan.est;
+    println!("Model:   {} ({})", plan.model.name, plan.quant);
     println!("Needs:   ~{:.1} GB RAM, expect ~{:.1} tok/s on this machine", est.total_gb, est.tok_s);
     if est.level == rusllama_fit::FitLevel::WontFit {
         eprintln!("Warning: this does not fit in the {:.1} GB currently available.", hw.memory.available_gb);
-    } else if explicit_quant && est.tok_s < 2.0 {
+    } else if plan.explicit_quant && est.tok_s < 2.0 {
         eprintln!("Warning: this will be very slow on this machine.");
     }
 
-    println!("Locating {} on Hugging Face…", model.repo);
-    let remote = rusllama_registry::resolve(&model.repo, &model.file_for(&quant_name), &quant_name)?;
+    println!("Locating {} on Hugging Face…", plan.model.repo);
+    let remote = rp::locate(&plan)?;
     println!("File:    {} ({})", remote.file, human(remote.size));
-
-    let need_gb = remote.size as f64 / 1e9 * 1.05;
-    if hw.free_disk_gb > 0.0 && hw.free_disk_gb < need_gb {
-        bail!("not enough disk space: need ~{need_gb:.1} GB, {:.1} GB free", hw.free_disk_gb);
-    }
-
-    let store = rusllama_registry::Store::open();
-    let dest = store.path_for(&remote.repo, &remote.file);
-    if dest.exists() {
-        println!("Already downloaded: {}", dest.display());
-        return Ok(());
-    }
 
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
     let mut verifying = false;
+    let has_sha = remote.sha256.is_some();
     let mut on_progress = |p: rusllama_registry::Progress| {
         if p.done {
             eprint!("\r{:<78}\r", "");
-            if remote.sha256.is_some() && !verifying {
+            if has_sha && !verifying {
                 eprintln!("Download complete. Verifying checksum…");
                 verifying = true;
             }
@@ -327,28 +311,18 @@ fn pull(arg: Option<String>) -> Result<()> {
         let _ = std::io::stderr().flush();
     };
 
-    rusllama_registry::download(&remote, &dest, &mut on_progress)?;
-
-    let sha = match &remote.sha256 {
-        Some(s) => s.clone(),
-        None => rusllama_registry::sha256_file(&dest)?,
-    };
-    store.save_meta(&rusllama_registry::Meta {
-        model_id: model.id.clone(),
-        model_name: model.name.clone(),
-        quant: quant_name.clone(),
-        repo: remote.repo.clone(),
-        file: remote.file.clone(),
-        size_bytes: remote.size,
-        sha256: sha,
-    })?;
-    println!("Saved:   {}", dest.display());
-    if remote.sha256.is_some() {
+    let done = rp::fetch(&plan, &remote, &hw, &mut on_progress)?;
+    if done.already_present {
+        println!("Already downloaded: {}", done.path.display());
+        return Ok(());
+    }
+    println!("Saved:   {}", done.path.display());
+    if done.verified {
         println!("Checksum verified.");
     } else {
         println!("Note: the server gave no checksum, so integrity was not verified.");
     }
-    println!("Next: `rusllama chat {}`", model.id);
+    println!("Next: `rusllama chat {}`", plan.model.id);
     Ok(())
 }
 
