@@ -4,7 +4,7 @@ mod engine_thread;
 pub mod web;
 
 use anyhow::Result;
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -86,6 +86,8 @@ fn router(state: AppState) -> Router {
         .route("/api/status", get(api_status))
         .route("/api/system", get(api_system))
         .route("/api/models", get(api_models))
+        .route("/api/model-search", get(api_model_search))
+        .route("/api/project/read", get(api_project_read))
         .route("/api/pull", post(api_pull))
         .route("/api/unload", post(api_unload))
         .route("/api/chat", post(api_chat))
@@ -189,6 +191,65 @@ async fn api_models(State(st): State<AppState>) -> Json<Value> {
     Json(v)
 }
 
+#[derive(Deserialize)]
+struct ModelSearchQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_model_search(Query(params): Query<ModelSearchQuery>) -> Result<Json<Value>, ApiError> {
+    let query = params.q.unwrap_or_default();
+    if query.trim().is_empty() {
+        return Ok(Json(json!({"models": []})));
+    }
+    let limit = params.limit.unwrap_or(20).clamp(1, 50);
+    let models = tokio::task::spawn_blocking(move || {
+        rusllama_registry::search_gguf_models(&query, limit)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!({"models": models})))
+}
+
+#[derive(Deserialize)]
+struct ProjectReadQuery {
+    path: String,
+}
+
+async fn api_project_read(Query(query): Query<ProjectReadQuery>) -> Result<Json<Value>, ApiError> {
+    let path = query.path;
+    let result = tokio::task::spawn_blocking(move || -> Result<(String, String)> {
+        use std::path::Component;
+
+        let relative = std::path::Path::new(&path);
+        if relative.as_os_str().is_empty()
+            || relative.is_absolute()
+            || relative.components().any(|part| !matches!(part, Component::Normal(_)))
+        {
+            anyhow::bail!("path must be a non-empty project-relative file path");
+        }
+        let root = std::env::current_dir()?.canonicalize()?;
+        let target = root.join(relative).canonicalize()?;
+        if !target.starts_with(&root) || !target.is_file() {
+            anyhow::bail!("file must be inside the project directory");
+        }
+        let metadata = std::fs::metadata(&target)?;
+        const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024;
+        if metadata.len() > MAX_PROJECT_FILE_BYTES {
+            anyhow::bail!("file exceeds the 256 KiB project context limit");
+        }
+        let content = std::fs::read_to_string(&target)
+            .map_err(|_| anyhow::anyhow!("file is not valid UTF-8 text"))?;
+        let display = target.strip_prefix(&root)?.to_string_lossy().into_owned();
+        Ok((display, content))
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({"path": result.0, "content": result.1})))
+}
+
 async fn api_unload(State(st): State<AppState>) -> Json<Value> {
     st.engine.unload();
     Json(json!({"ok": true}))
@@ -209,6 +270,15 @@ struct ChatInput {
     messages: Vec<ChatMessage>,
     params: GenParams,
     web_search: bool,
+    mode: UiMode,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UiMode {
+    #[default]
+    Chat,
+    Project,
 }
 
 /// Resolve the model, then start the pipeline (date injection, optional web grounding,
@@ -240,6 +310,17 @@ fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event
     let web_on = st.cfg.web && input.web_search;
     let mut messages = input.messages;
     let params = input.params;
+    let mode_note = match input.mode {
+        UiMode::Chat => None,
+        UiMode::Project => {
+            let root = std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "the server working directory".to_string());
+            Some(format!(
+                "You are in project mode for the project rooted at {root}. Help with software engineering tasks using only files and context supplied in the conversation. Do not claim to inspect, edit, or run project files unless a tool actually provides that capability."
+            ))
+        }
+    };
     // web text is capped relative to the context window so it never crowds out the conversation
     let budget = (st.cfg.ctx as usize) * 5 / 4;
 
@@ -247,9 +328,12 @@ fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event
         // 1. The model cannot know today's date; tell it (stable within a day, so the KV cache survives).
         let today = web::today();
         let date_note = format!("The current date is {today}.");
+        let system_note = mode_note
+            .map(|note| format!("{note}\n\n{date_note}"))
+            .unwrap_or(date_note);
         match messages.iter_mut().find(|m| m.role == "system") {
-            Some(sys) => sys.content = format!("{}\n\n{date_note}", sys.content),
-            None => messages.insert(0, ChatMessage::system(&format!("You are a helpful assistant. {date_note}"))),
+            Some(sys) => sys.content = format!("{}\n\n{system_note}", sys.content),
+            None => messages.insert(0, ChatMessage::system(&format!("You are a helpful assistant. {system_note}"))),
         }
 
         // 2. Optional web grounding of the last user question.
@@ -317,6 +401,8 @@ struct UiChatReq {
     max_tokens: Option<usize>,
     #[serde(default)]
     web_search: bool,
+    #[serde(default)]
+    mode: UiMode,
 }
 
 async fn api_chat(
@@ -336,6 +422,7 @@ async fn api_chat(
             messages: req.messages.into_iter().map(|m| ChatMessage::new(&m.role, &m.content)).collect(),
             params,
             web_search: req.web_search,
+            mode: req.mode,
         },
     )?;
     let stream = UnboundedReceiverStream::new(rx).map(|ev| {
@@ -464,7 +551,13 @@ async fn v1_chat(State(st): State<AppState>, Json(req): Json<OaReq>) -> Result<R
         .collect();
     let rx = start_chat(
         &st,
-        ChatInput { model: req.model, messages, params, web_search: req.web_search.unwrap_or(false) },
+        ChatInput {
+            model: req.model,
+            messages,
+            params,
+            web_search: req.web_search.unwrap_or(false),
+            mode: UiMode::Chat,
+        },
     )?;
 
     let created = now_secs();

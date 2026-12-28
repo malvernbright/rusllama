@@ -29,6 +29,41 @@ pub fn endpoint() -> String {
         .to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelSearchResult {
+    pub id: String,
+    #[serde(default)]
+    pub downloads: u64,
+    #[serde(default)]
+    pub likes: u64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pipeline_tag: Option<String>,
+}
+
+/// Search public Hugging Face repositories tagged for GGUF models.
+pub fn search_gguf_models(query: &str, limit: usize) -> Result<Vec<ModelSearchResult>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let url = format!("{}/api/models", endpoint());
+    let response = agent()
+        .get(&url)
+        .query("search", query)
+        .query("filter", "gguf")
+        .query("sort", "downloads")
+        .query("direction", "-1")
+        .query("limit", &limit.clamp(1, 50).to_string())
+        .call()
+        .map_err(|e| anyhow!("Hugging Face model search failed: {e}"))?;
+    let body = response
+        .into_string()
+        .context("could not read Hugging Face model search response")?;
+    serde_json::from_str(&body).context("Hugging Face returned an unexpected model search response")
+}
+
 fn token() -> Option<String> {
     std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty())
 }

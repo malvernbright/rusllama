@@ -27,6 +27,9 @@ button:disabled{opacity:.5;cursor:default}
 #main{flex:1;display:flex;flex-direction:column;min-width:0}
 #top{display:flex;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 #top .grow{flex:1}
+#projectFiles{display:none;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid var(--line);font-size:13px}
+#projectFiles input{min-width:0;width:min(280px,40vw);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+#projectContext{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 select{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:260px}
 label.tog{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
 #msgs{flex:1;overflow:auto;padding:20px 0}
@@ -73,11 +76,18 @@ dialog h3{margin:0 0 8px}
 </aside>
 <div id="main">
   <div id="top">
+    <select id="mode" title="Conversation mode"><option value="chat">Chat</option><option value="project">Project</option></select>
     <select id="model" title="Model"></select>
     <button id="models">Models…</button>
     <label class="tog" title="Search the web and ground the answer in the results"><input type="checkbox" id="web"> Web search</label>
     <span class="grow"></span>
     <button id="settings">Settings</button>
+  </div>
+  <div id="projectFiles">
+    <input id="projectPath" type="text" placeholder="Relative file path, e.g. src/main.rs" aria-label="Project-relative file path">
+    <button id="addProjectFile" title="Attach file as temporary context">Add file</button>
+    <span id="projectContext" aria-live="polite"></span>
+    <button id="clearProjectFiles" title="Remove attached project context">Clear</button>
   </div>
   <div id="msgs"><div class="wrap" id="list"></div></div>
   <div id="composer"><div class="wrap">
@@ -89,6 +99,8 @@ dialog h3{margin:0 0 8px}
 <dialog id="dlgModels"><div class="in">
   <h3>Models</h3>
   <div id="sysline" class="sub" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+  <label class="field">Search Hugging Face GGUF repositories<input id="modelSearch" type="search" placeholder="Search models, e.g. Qwen 3 8B"></label>
+  <div id="modelSearchResults" aria-live="polite"></div>
   <div id="modelList"></div>
   <div style="text-align:right;margin-top:12px"><button data-close>Close</button></div>
 </div></dialog>
@@ -144,8 +156,10 @@ const store = {
 };
 let chats = store.get('rl.chats', []);
 let cur = store.get('rl.cur', null);
-let cfg = Object.assign({ system: '', temp: 0.7, max: 1024, web: false, model: '' }, store.get('rl.cfg', {}));
+let cfg = Object.assign({ system: '', temp: 0.7, max: 1024, web: false, model: '', mode: 'chat' }, store.get('rl.cfg', {}));
+if (!['chat', 'project'].includes(cfg.mode)) cfg.mode = 'chat';
 let busy = false, ctrl = null, downloaded = [];
+let projectFiles = [];
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const chat = () => chats.find(c => c.id === cur);
@@ -212,10 +226,14 @@ async function send() {
   $('#input').value = ''; autosize(); save(); renderChats(); renderMsgs(true); setBusy(true);
   ctrl = new AbortController();
   const history = c.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
-  if (cfg.system.trim()) history.unshift({ role: 'system', content: cfg.system.trim() });
+  const projectContext = cfg.mode === 'project' && projectFiles.length
+    ? 'User-selected project files for reference:\n' + projectFiles.map(f => '--- ' + f.path + ' ---\n' + f.content).join('\n\n')
+    : '';
+  const systemText = [cfg.system.trim(), projectContext].filter(Boolean).join('\n\n');
+  if (systemText) history.unshift({ role: 'system', content: systemText });
   try {
     const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
-      body: JSON.stringify({ model: cfg.model || undefined, messages: history, temperature: cfg.temp, max_tokens: cfg.max, web_search: cfg.web }) });
+      body: JSON.stringify({ model: cfg.model || undefined, messages: history, temperature: cfg.temp, max_tokens: cfg.max, web_search: cfg.web, mode: cfg.mode }) });
     if (!res.ok) { let msg = res.status + ''; try { msg = (await res.json()).error.message; } catch {} throw new Error(msg); }
     await readSSE(res, ev => {
       if (ev.type === 'status') a.status = ev.text;
@@ -256,6 +274,25 @@ async function openModels() {
   el.innerHTML = html;
   el.querySelectorAll('button.pull').forEach(b => b.onclick = () => pull(b.closest('.row'), b));
 }
+let modelSearchTimer;
+async function searchRemoteModels(query) {
+  const el = $('#modelSearchResults');
+  if (!query.trim()) { el.innerHTML = ''; return; }
+  el.textContent = 'Searching Hugging Face…';
+  try {
+    const res = await fetch('/api/model-search?q=' + encodeURIComponent(query.trim()) + '&limit=20');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    const models = data.models || [];
+    if (!models.length) { el.textContent = 'No GGUF repositories found.'; return; }
+    el.innerHTML = models.map(m => {
+      const repo = String(m.id || '');
+      const href = 'https://huggingface.co/' + repo.split('/').map(encodeURIComponent).join('/');
+      const tags = (m.tags || []).filter(t => /gguf|text-generation|image-text-to-text/i.test(t)).slice(0, 3);
+      return '<div class="row"><div class="info"><a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(repo) + '</a><div class="sub">' + Number(m.downloads || 0).toLocaleString() + ' downloads · ' + Number(m.likes || 0).toLocaleString() + ' likes' + (tags.length ? ' · ' + tags.map(esc).join(', ') : '') + '</div></div></div>';
+    }).join('');
+  } catch (e) { el.textContent = 'Search failed: ' + (e.message || e); }
+}
 async function pull(row, btn) {
   btn.disabled = true; const bar = row.querySelector('.bar'), fill = bar.querySelector('i'), st = row.querySelector('.st');
   bar.hidden = false; st.textContent = 'Starting…';
@@ -292,8 +329,34 @@ $('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shift
 $('#send').onclick = send;
 $('#newChat').onclick = () => { if (busy) return; cur = null; save(); renderChats(); renderMsgs(); $('#input').focus(); };
 $('#model').onchange = e => { cfg.model = e.target.value; save(); };
+$('#mode').value = cfg.mode;
+function renderProjectFiles() {
+  $('#projectFiles').style.display = cfg.mode === 'project' ? 'flex' : 'none';
+  $('#projectContext').textContent = projectFiles.length ? 'Attached: ' + projectFiles.map(f => f.path).join(', ') : '';
+}
+$('#mode').onchange = e => { cfg.mode = e.target.value; save(); renderProjectFiles(); };
+$('#addProjectFile').onclick = async () => {
+  const path = $('#projectPath').value.trim();
+  if (!path) return;
+  const button = $('#addProjectFile'); button.disabled = true;
+  try {
+    const res = await fetch('/api/project/read?path=' + encodeURIComponent(path));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    projectFiles = projectFiles.filter(f => f.path !== data.path);
+    projectFiles.push(data);
+    renderProjectFiles();
+  } catch (e) { $('#projectContext').textContent = 'Could not attach file: ' + (e.message || e); }
+  finally { button.disabled = false; }
+};
+$('#clearProjectFiles').onclick = () => { projectFiles = []; renderProjectFiles(); };
 $('#web').onchange = e => { cfg.web = e.target.checked; save(); };
 $('#models').onclick = openModels;
+$('#modelSearch').addEventListener('input', e => {
+  clearTimeout(modelSearchTimer);
+  const query = e.target.value;
+  modelSearchTimer = setTimeout(() => searchRemoteModels(query), 300);
+});
 $('#free').onclick = async () => { await fetch('/api/unload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); setTimeout(pollStatus, 300); };
 $('#settings').onclick = () => { $('#sSystem').value = cfg.system; $('#sTemp').value = cfg.temp; $('#tVal').textContent = cfg.temp; $('#sMax').value = cfg.max; $('#dlgSettings').showModal(); };
 $('#sSystem').oninput = e => { cfg.system = e.target.value; save(); };
@@ -303,6 +366,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.close
 
 (async function init() {
   $('#web').checked = cfg.web;
+  renderProjectFiles();
   try {
     const s = await (await fetch('/api/system')).json();
     if (!s.web.enabled) { cfg.web = false; $('#web').checked = false; $('#web').disabled = true; $('#web').parentElement.title = 'Web search is disabled on this server (--no-web)'; }
