@@ -29,7 +29,11 @@ pub fn plan(spec: Option<&str>, hw: &HardwareProfile) -> Result<Plan> {
             let top = recs
                 .first()
                 .ok_or_else(|| anyhow!("no model fits this machine's available RAM"))?;
-            let m = models.iter().find(|m| m.id == top.model_id).unwrap().clone();
+            let m = models
+                .iter()
+                .find(|m| m.id == top.model_id)
+                .unwrap()
+                .clone();
             (m, top.quant.clone(), false, true)
         }
         Some(spec) => {
@@ -40,13 +44,20 @@ pub fn plan(spec: Option<&str>, hw: &HardwareProfile) -> Result<Plan> {
                 [m] => (*m).clone(),
                 many => bail!(
                     "'{id}' is ambiguous: {}",
-                    many.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ")
+                    many.iter()
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             };
             match q {
                 Some(q) => {
                     if !m.quants.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
-                        bail!("{} is not available as {q}; options: {}", m.id, m.quants.join(", "));
+                        bail!(
+                            "{} is not available as {q}; options: {}",
+                            m.id,
+                            m.quants.join(", ")
+                        );
                     }
                     (m, q, true, false)
                 }
@@ -67,14 +78,25 @@ pub fn plan(spec: Option<&str>, hw: &HardwareProfile) -> Result<Plan> {
         }
     };
 
-    let qs = rusllama_catalog::quant(&quant_name).ok_or_else(|| anyhow!("unknown quantization {quant_name}"))?;
+    let qs = rusllama_catalog::quant(&quant_name)
+        .ok_or_else(|| anyhow!("unknown quantization {quant_name}"))?;
     let est = rusllama_fit::evaluate(&model, qs, hw, &opts);
-    Ok(Plan { model, quant: quant_name, est, explicit_quant, auto_picked })
+    Ok(Plan {
+        model,
+        quant: quant_name,
+        est,
+        explicit_quant,
+        auto_picked,
+    })
 }
 
 /// Ask Hugging Face for the exact file, size and checksum.
 pub fn locate(plan: &Plan) -> Result<RemoteFile> {
-    resolve(&plan.model.repo, &plan.model.file_for(&plan.quant), &plan.quant)
+    resolve(
+        &plan.model.repo,
+        &plan.model.file_for(&plan.quant),
+        &plan.quant,
+    )
 }
 
 pub struct Pulled {
@@ -92,12 +114,19 @@ pub fn fetch(
 ) -> Result<Pulled> {
     let need_gb = remote.size as f64 / 1e9 * 1.05;
     if hw.free_disk_gb > 0.0 && hw.free_disk_gb < need_gb {
-        bail!("not enough disk space: need ~{need_gb:.1} GB, {:.1} GB free", hw.free_disk_gb);
+        bail!(
+            "not enough disk space: need ~{need_gb:.1} GB, {:.1} GB free",
+            hw.free_disk_gb
+        );
     }
     let store = Store::open();
     let dest = store.path_for(&remote.repo, &remote.file);
     if dest.exists() {
-        return Ok(Pulled { path: dest, already_present: true, verified: false });
+        return Ok(Pulled {
+            path: dest,
+            already_present: true,
+            verified: false,
+        });
     }
     download(remote, &dest, progress)?;
     let sha = match &remote.sha256 {
@@ -113,5 +142,9 @@ pub fn fetch(
         size_bytes: remote.size,
         sha256: sha,
     })?;
-    Ok(Pulled { path: dest, already_present: false, verified: remote.sha256.is_some() })
+    Ok(Pulled {
+        path: dest,
+        already_present: false,
+        verified: remote.sha256.is_some(),
+    })
 }

@@ -1,10 +1,11 @@
 //! RusLlama server: OpenAI-compatible API + a tiny embedded web UI.
 
 mod engine_thread;
+mod mcp;
 pub mod web;
 
 use anyhow::Result;
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -45,7 +46,10 @@ struct AppState {
 
 pub fn run(cfg: Config) -> Result<()> {
     // Two async workers are plenty: inference runs on its own thread.
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
     rt.block_on(serve(cfg))
 }
 
@@ -67,7 +71,11 @@ async fn serve(cfg: Config) -> Result<()> {
     println!(
         "  Model unloads after {}s idle · web search: {}",
         state.cfg.idle.as_secs(),
-        if state.cfg.web { web::provider_name() } else { "disabled" }
+        if state.cfg.web {
+            web::provider_name()
+        } else {
+            "disabled"
+        }
     );
     if !loopback {
         println!("  WARNING: listening on a non-local address with no authentication.");
@@ -87,8 +95,20 @@ fn router(state: AppState) -> Router {
         .route("/api/system", get(api_system))
         .route("/api/models", get(api_models))
         .route("/api/model-search", get(api_model_search))
+        .route("/api/model-files", get(api_model_files))
         .route("/api/project/read", get(api_project_read))
+        .route(
+            "/api/attachment/extract",
+            post(api_attachment_extract).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route("/api/integrations/mcp", get(api_mcp_list).post(api_mcp_add))
+        .route(
+            "/api/integrations/mcp/{name}",
+            axum::routing::delete(api_mcp_remove),
+        )
+        .route("/api/integrations/mcp/{name}/tools", get(api_mcp_tools))
         .route("/api/pull", post(api_pull))
+        .route("/api/pull-remote", post(api_pull_remote))
         .route("/api/unload", post(api_unload))
         .route("/api/chat", post(api_chat))
         .route("/v1/models", get(v1_models))
@@ -110,21 +130,36 @@ fn host_only(h: &str) -> &str {
 /// local name (unless the user bound to a non-local address) and any Origin must match Host.
 async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let loopback = matches!(st.cfg.host.as_str(), "127.0.0.1" | "localhost" | "::1");
-    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if loopback && !matches!(host_only(host), "localhost" | "127.0.0.1" | "::1") {
         return api_error(StatusCode::FORBIDDEN, "unexpected Host header");
     }
-    if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
         let o = origin.split_once("://").map_or(origin, |(_, r)| r);
         if o != host {
-            return api_error(StatusCode::FORBIDDEN, "cross-origin requests are not allowed");
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "cross-origin requests are not allowed",
+            );
         }
     }
     next.run(req).await
 }
 
 fn api_error(code: StatusCode, msg: &str) -> Response {
-    (code, Json(json!({"error": {"message": msg, "type": "invalid_request_error"}}))).into_response()
+    (
+        code,
+        Json(json!({"error": {"message": msg, "type": "invalid_request_error"}})),
+    )
+        .into_response()
 }
 
 struct ApiError(StatusCode, String);
@@ -145,7 +180,9 @@ async fn api_status(State(st): State<AppState>) -> Json<Value> {
 }
 
 async fn api_system(State(st): State<AppState>) -> Json<Value> {
-    let hw = tokio::task::spawn_blocking(|| HardwareProfile::detect(false)).await.ok();
+    let hw = tokio::task::spawn_blocking(|| HardwareProfile::detect(false))
+        .await
+        .ok();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "hardware": hw,
@@ -153,6 +190,85 @@ async fn api_system(State(st): State<AppState>) -> Json<Value> {
         "web": {"enabled": st.cfg.web, "provider": web::provider_name()},
         "home": rusllama_registry::home().display().to_string(),
     }))
+}
+
+fn ensure_local_settings(st: &AppState) -> Result<(), ApiError> {
+    if matches!(st.cfg.host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "MCP settings are available only when the server is bound to loopback".into(),
+        ))
+    }
+}
+
+async fn api_mcp_list(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+    ensure_local_settings(&st)?;
+    let servers = mcp::list()
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({"servers": servers})))
+}
+
+#[derive(Deserialize)]
+struct McpAddReq {
+    name: String,
+    #[serde(default = "mcp_default_service")]
+    service: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+fn mcp_default_service() -> String {
+    "MCP".into()
+}
+
+async fn api_mcp_add(
+    State(st): State<AppState>,
+    Json(req): Json<McpAddReq>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_local_settings(&st)?;
+    mcp::add(mcp::Server {
+        name: req.name,
+        service: req.service,
+        command: req.command,
+        args: req.args,
+    })
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let servers = mcp::list()
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({"servers": servers})))
+}
+
+async fn api_mcp_tools(
+    State(st): State<AppState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_local_settings(&st)?;
+    let result = tokio::task::spawn_blocking(move || agent::mcp::tools(&name))
+        .await
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error.to_string()))?;
+    Ok(Json(result))
+}
+
+async fn api_mcp_remove(
+    State(st): State<AppState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_local_settings(&st)?;
+    if !mcp::remove(&name)
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "MCP connection not found".into(),
+        ));
+    }
+    let servers = mcp::list()
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({"servers": servers})))
 }
 
 async fn api_models(State(st): State<AppState>) -> Json<Value> {
@@ -177,7 +293,9 @@ async fn api_models(State(st): State<AppState>) -> Json<Value> {
             .take(8)
             .map(|e| {
                 let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
-                v["downloaded"] = json!(local.iter().any(|m| m.meta.model_id == e.model_id && m.meta.quant == e.quant));
+                v["downloaded"] = json!(local
+                    .iter()
+                    .any(|m| m.meta.model_id == e.model_id && m.meta.quant == e.quant));
                 v["spec"] = json!(format!("{}:{}", e.model_id, e.quant));
                 v
             })
@@ -203,13 +321,26 @@ async fn api_model_search(Query(params): Query<ModelSearchQuery>) -> Result<Json
         return Ok(Json(json!({"models": []})));
     }
     let limit = params.limit.unwrap_or(20).clamp(1, 50);
-    let models = tokio::task::spawn_blocking(move || {
-        rusllama_registry::search_gguf_models(&query, limit)
-    })
-    .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let models =
+        tokio::task::spawn_blocking(move || rusllama_registry::search_gguf_models(&query, limit))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(json!({"models": models})))
+}
+
+#[derive(Deserialize)]
+struct ModelFilesQuery {
+    repo: String,
+}
+
+async fn api_model_files(Query(query): Query<ModelFilesQuery>) -> Result<Json<Value>, ApiError> {
+    let files =
+        tokio::task::spawn_blocking(move || rusllama_registry::list_gguf_files(&query.repo))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Json(json!({"files": files})))
 }
 
 #[derive(Deserialize)]
@@ -225,7 +356,9 @@ async fn api_project_read(Query(query): Query<ProjectReadQuery>) -> Result<Json<
         let relative = std::path::Path::new(&path);
         if relative.as_os_str().is_empty()
             || relative.is_absolute()
-            || relative.components().any(|part| !matches!(part, Component::Normal(_)))
+            || relative
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
         {
             anyhow::bail!("path must be a non-empty project-relative file path");
         }
@@ -248,6 +381,103 @@ async fn api_project_read(Query(query): Query<ProjectReadQuery>) -> Result<Json<
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({"path": result.0, "content": result.1})))
+}
+
+#[derive(Deserialize)]
+struct AttachmentReq {
+    name: String,
+    data_base64: String,
+}
+
+static ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
+
+async fn api_attachment_extract(Json(req): Json<AttachmentReq>) -> Result<Json<Value>, ApiError> {
+    use base64::Engine;
+
+    let ext = std::path::Path::new(&req.name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed_text = [
+        "txt", "md", "markdown", "rst", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "html",
+        "htm", "log", "rs", "py", "js", "jsx", "ts", "tsx", "css", "scss", "sql", "sh", "bash",
+        "c", "h", "cpp", "hpp", "go", "java", "kt", "swift", "rb", "php",
+    ];
+    let allowed_docs = ["pdf", "docx", "odt", "pptx"];
+    if !allowed_text.contains(&ext.as_str()) && !allowed_docs.contains(&ext.as_str()) {
+        return Err(ApiError(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "choose a supported text, PDF, or Office document".into(),
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(req.data_base64)
+        .map_err(|e| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("invalid attachment data: {e}"),
+            )
+        })?;
+    const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "attachments are limited to 8 MiB".into(),
+        ));
+    }
+    let id = ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed);
+    let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        if allowed_text.contains(&ext.as_str()) {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| anyhow::anyhow!("selected file is not UTF-8 text"))?;
+            anyhow::ensure!(
+                text.len() <= 512 * 1024,
+                "extracted text exceeds the 512 KiB context limit"
+            );
+            return Ok(text);
+        }
+        let temp =
+            std::env::temp_dir().join(format!("rusllama-attach-{}-{id}.{ext}", std::process::id()));
+        std::fs::write(&temp, bytes)?;
+        let output = if ext == "pdf" {
+            std::process::Command::new("pdftotext")
+                .args(["-layout"])
+                .arg(&temp)
+                .arg("-")
+                .output()
+        } else {
+            std::process::Command::new("pandoc")
+                .arg(&temp)
+                .args(["-t", "plain", "-o", "-"])
+                .output()
+        };
+        let _ = std::fs::remove_file(&temp);
+        let output = output
+            .map_err(|e| anyhow::anyhow!("document text extraction tool unavailable: {e}"))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "document text extraction failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        anyhow::ensure!(
+            output.stdout.len() <= 512 * 1024,
+            "extracted text exceeds the 512 KiB context limit"
+        );
+        String::from_utf8(output.stdout).map_err(Into::into)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let name = std::path::Path::new(&req.name)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("attachment")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect::<String>();
+    Ok(Json(json!({"name": name, "content": result})))
 }
 
 async fn api_unload(State(st): State<AppState>) -> Json<Value> {
@@ -285,7 +515,10 @@ enum UiMode {
 /// inference). Returns a stream of engine events.
 fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event>, ApiError> {
     if input.messages.is_empty() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "messages must not be empty".into()));
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "messages must not be empty".into(),
+        ));
     }
     let spec = match input.model.filter(|m| !m.trim().is_empty()) {
         Some(m) => m,
@@ -298,7 +531,12 @@ fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event
                     .list()
                     .first()
                     .map(|m| format!("{}:{}", m.meta.model_id, m.meta.quant))
-                    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no models downloaded; run `rusllama pull`".into()))?,
+                    .ok_or_else(|| {
+                        ApiError(
+                            StatusCode::NOT_FOUND,
+                            "no models downloaded; run `rusllama pull`".into(),
+                        )
+                    })?,
             }
         }
     };
@@ -333,7 +571,10 @@ fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event
             .unwrap_or(date_note);
         match messages.iter_mut().find(|m| m.role == "system") {
             Some(sys) => sys.content = format!("{}\n\n{system_note}", sys.content),
-            None => messages.insert(0, ChatMessage::system(&format!("You are a helpful assistant. {system_note}"))),
+            None => messages.insert(
+                0,
+                ChatMessage::system(&format!("You are a helpful assistant. {system_note}")),
+            ),
         }
 
         // 2. Optional web grounding of the last user question.
@@ -344,18 +585,27 @@ fn start_chat(st: &AppState, input: ChatInput) -> Result<UnboundedReceiver<Event
                 let q = question.clone();
                 match tokio::task::spawn_blocking(move || gather_web_context(&q)).await {
                     Ok(Ok((sources, pages))) => {
-                        messages[idx].content = web::grounded_prompt(&question, &sources, &pages, &today, budget);
+                        messages[idx].content =
+                            web::grounded_prompt(&question, &sources, &pages, &today, budget);
                         let _ = tx.send(Event::Sources(sources));
                     }
                     Ok(Err(e)) => {
-                        let _ = tx.send(Event::Status(format!("Web search unavailable ({e}); answering without it.")));
+                        let _ = tx.send(Event::Status(format!(
+                            "Web search unavailable ({e}); answering without it."
+                        )));
                     }
                     Err(_) => {}
                 }
             }
         }
 
-        engine.submit(Job { path: model.path, label: model.label, messages, params, events: tx });
+        engine.submit(Job {
+            path: model.path,
+            label: model.label,
+            messages,
+            params,
+            events: tx,
+        });
     });
     Ok(rx)
 }
@@ -371,10 +621,18 @@ fn gather_web_context(question: &str) -> Result<(Vec<web::Source>, Vec<(usize, S
             .enumerate()
             .map(|(i, src)| {
                 let url = src.url.clone();
-                s.spawn(move || web::fetch_text(&url, 1200).ok().filter(|t| t.len() > 200).map(|t| (i, t)))
+                s.spawn(move || {
+                    web::fetch_text(&url, 1200)
+                        .ok()
+                        .filter(|t| t.len() > 200)
+                        .map(|t| (i, t))
+                })
             })
             .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
     });
     Ok((sources, pages))
 }
@@ -419,7 +677,11 @@ async fn api_chat(
         &st,
         ChatInput {
             model: req.model,
-            messages: req.messages.into_iter().map(|m| ChatMessage::new(&m.role, &m.content)).collect(),
+            messages: req
+                .messages
+                .into_iter()
+                .map(|m| ChatMessage::new(&m.role, &m.content))
+                .collect(),
             params,
             web_search: req.web_search,
             mode: req.mode,
@@ -445,9 +707,15 @@ struct PullReq {
     model: Option<String>,
 }
 
-async fn api_pull(State(st): State<AppState>, Json(req): Json<PullReq>) -> Result<impl IntoResponse, ApiError> {
+async fn api_pull(
+    State(st): State<AppState>,
+    Json(req): Json<PullReq>,
+) -> Result<impl IntoResponse, ApiError> {
     if st.pulling.swap(true, Ordering::SeqCst) {
-        return Err(ApiError(StatusCode::CONFLICT, "another download is already in progress".into()));
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "another download is already in progress".into(),
+        ));
     }
     let (tx, rx) = unbounded_channel::<Value>();
     let flag = st.pulling.clone();
@@ -470,8 +738,10 @@ async fn api_pull(State(st): State<AppState>, Json(req): Json<PullReq>) -> Resul
                 }
             };
             let done = rp::fetch(&plan, &remote, &hw, &mut on_progress)?;
-            let _ = tx.send(json!({"type": "done", "already": done.already_present, "verified": done.verified,
-                "spec": format!("{}:{}", plan.model.id, plan.quant)}));
+            let _ = tx.send(
+                json!({"type": "done", "already": done.already_present, "verified": done.verified,
+                "spec": format!("{}:{}", plan.model.id, plan.quant)}),
+            );
             Ok(())
         };
         if let Err(e) = run() {
@@ -479,7 +749,71 @@ async fn api_pull(State(st): State<AppState>, Json(req): Json<PullReq>) -> Resul
         }
         flag.store(false, Ordering::SeqCst);
     });
-    let stream = UnboundedReceiverStream::new(rx).map(|v| Ok::<_, Infallible>(SseEvent::default().data(v.to_string())));
+    let stream = UnboundedReceiverStream::new(rx)
+        .map(|v| Ok::<_, Infallible>(SseEvent::default().data(v.to_string())));
+    Ok(to_sse(stream))
+}
+
+#[derive(Deserialize)]
+struct RemotePullReq {
+    repo: String,
+    file: String,
+}
+
+async fn api_pull_remote(
+    State(st): State<AppState>,
+    Json(req): Json<RemotePullReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    if st.pulling.swap(true, Ordering::SeqCst) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "another download is already in progress".into(),
+        ));
+    }
+    let (tx, rx) = unbounded_channel::<Value>();
+    let flag = st.pulling.clone();
+    tokio::task::spawn_blocking(move || {
+        let run = || -> Result<()> {
+            let _ = tx.send(json!({"type":"file","file":req.file}));
+            let txp = tx.clone();
+            let mut last = std::time::Instant::now() - Duration::from_secs(1);
+            let mut progress = move |p: rusllama_registry::Progress| {
+                if p.done || last.elapsed() >= Duration::from_millis(200) {
+                    last = std::time::Instant::now();
+                    let _ = txp.send(json!({
+                        "type": if p.done {"verifying"} else {"progress"},
+                        "downloaded": p.downloaded, "total": p.total, "bps": p.bytes_per_sec
+                    }));
+                }
+            };
+            let hw = HardwareProfile::detect(false);
+            if hw.free_disk_gb > 0.0 {
+                let files = rusllama_registry::list_gguf_files(&req.repo)?;
+                let size = files
+                    .iter()
+                    .find(|f| f.path == req.file)
+                    .ok_or_else(|| anyhow::anyhow!("selected GGUF file is no longer available"))?
+                    .size;
+                let needed_gb = size as f64 / 1e9 * 1.05;
+                anyhow::ensure!(
+                    hw.free_disk_gb >= needed_gb,
+                    "not enough disk space: need about {needed_gb:.1} GB, {:.1} GB available",
+                    hw.free_disk_gb
+                );
+            }
+            let (path, already, verified, sha256) =
+                rusllama_registry::fetch_gguf(&req.repo, &req.file, &mut progress)?;
+            let spec = format!("{}:{}", req.repo, req.file);
+            let _ = tx.send(json!({"type":"done","already":already,"verified":verified,"sha256":sha256,"spec":spec,"path":path.display().to_string()}));
+            Ok(())
+        };
+        if let Err(error) = run() {
+            let _ = tx.send(json!({"type":"error","message":error.to_string()}));
+        }
+        flag.store(false, Ordering::SeqCst);
+    });
+    let stream = UnboundedReceiverStream::new(rx)
+        .map(|v| Ok::<_, Infallible>(SseEvent::default().data(v.to_string())));
     Ok(to_sse(stream))
 }
 
@@ -489,8 +823,10 @@ async fn v1_models() -> Json<Value> {
     let data: Vec<Value> = rusllama_registry::Store::open()
         .list()
         .iter()
-        .map(|m| json!({"id": format!("{}:{}", m.meta.model_id, m.meta.quant), "object": "model",
-                        "created": 0, "owned_by": "rusllama"}))
+        .map(|m| {
+            json!({"id": format!("{}:{}", m.meta.model_id, m.meta.quant), "object": "model",
+                        "created": 0, "owned_by": "rusllama"})
+        })
         .collect();
     Json(json!({"object": "list", "data": data}))
 }
@@ -529,14 +865,25 @@ fn content_text(v: &Value) -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 async fn v1_chat(State(st): State<AppState>, Json(req): Json<OaReq>) -> Result<Response, ApiError> {
-    let id = format!("chatcmpl-{}-{}", now_secs(), st.counter.fetch_add(1, Ordering::Relaxed));
+    let id = format!(
+        "chatcmpl-{}-{}",
+        now_secs(),
+        st.counter.fetch_add(1, Ordering::Relaxed)
+    );
     let model_name = req.model.clone().unwrap_or_else(|| "rusllama".into());
     let params = GenParams {
-        max_tokens: req.max_tokens.or(req.max_completion_tokens).unwrap_or(1024).clamp(1, 16384),
+        max_tokens: req
+            .max_tokens
+            .or(req.max_completion_tokens)
+            .unwrap_or(1024)
+            .clamp(1, 16384),
         temperature: req.temperature.unwrap_or(0.7).clamp(0.0, 2.0),
         top_p: req.top_p.unwrap_or(0.95).clamp(0.05, 1.0),
         seed: req.seed.unwrap_or(1234),
@@ -545,7 +892,11 @@ async fn v1_chat(State(st): State<AppState>, Json(req): Json<OaReq>) -> Result<R
         .messages
         .iter()
         .map(|m| {
-            let role = if m.role == "developer" { "system" } else { m.role.as_str() };
+            let role = if m.role == "developer" {
+                "system"
+            } else {
+                m.role.as_str()
+            };
             ChatMessage::new(role, &content_text(&m.content))
         })
         .collect();
@@ -573,14 +924,23 @@ async fn v1_chat(State(st): State<AppState>, Json(req): Json<OaReq>) -> Result<R
                 .to_string()
             };
             let mut rx = rx;
-            if otx.send(chunk(json!({"role": "assistant", "content": ""}), Value::Null)).is_err() {
+            if otx
+                .send(chunk(
+                    json!({"role": "assistant", "content": ""}),
+                    Value::Null,
+                ))
+                .is_err()
+            {
                 return;
             }
             while let Some(ev) = rx.recv().await {
                 let out: Vec<String> = match ev {
                     Event::Token(t) => vec![chunk(json!({"content": t}), Value::Null)],
                     Event::Done(s) => vec![
-                        chunk(json!({}), json!(if s.truncated { "length" } else { "stop" })),
+                        chunk(
+                            json!({}),
+                            json!(if s.truncated { "length" } else { "stop" }),
+                        ),
                         "[DONE]".to_string(),
                     ],
                     Event::Error(e) => vec![

@@ -48,6 +48,8 @@ label.tog{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mut
 .meta{font-size:12px;color:var(--muted);margin-top:4px}
 .note{font-size:12.5px;color:var(--muted);font-style:italic;margin:2px 0}
 #composer{padding:10px 0 16px;border-top:1px solid var(--line)}
+#attachments{display:flex;gap:8px;align-items:center;padding:0 18px 8px;max-width:816px;margin:0 auto;width:100%;font-size:12px;color:var(--muted)}
+#attachmentNames{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #composer .wrap{display:flex;gap:8px;align-items:flex-end}
 textarea{flex:1;resize:none;max-height:200px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 12px;outline:none}
 textarea:focus{border-color:var(--accent)}
@@ -90,10 +92,13 @@ dialog h3{margin:0 0 8px}
     <button id="clearProjectFiles" title="Remove attached project context">Clear</button>
   </div>
   <div id="msgs"><div class="wrap" id="list"></div></div>
-  <div id="composer"><div class="wrap">
+  <div id="composer">
+    <div id="attachments"><input id="filePicker" type="file" multiple accept=".txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.xml,.html,.htm,.log,.rs,.py,.js,.jsx,.ts,.tsx,.css,.scss,.sql,.sh,.bash,.c,.h,.cpp,.hpp,.go,.java,.kt,.swift,.rb,.php,.pdf,.docx,.odt,.pptx" hidden><button id="pickFiles" title="Attach files">Attach files</button><span id="attachmentNames" aria-live="polite">No files attached</span><button id="clearAttachments" title="Remove attached files">Clear</button></div>
+    <div class="wrap">
     <textarea id="input" rows="1" placeholder="Message RusLlama…  (Enter to send, Shift+Enter for a new line)"></textarea>
     <button id="send" class="primary">Send</button>
-  </div></div>
+    </div>
+  </div>
 </div>
 
 <dialog id="dlgModels"><div class="in">
@@ -107,6 +112,16 @@ dialog h3{margin:0 0 8px}
 
 <dialog id="dlgSettings"><div class="in">
   <h3>Settings</h3>
+  <h4>Integrations and MCP</h4>
+  <div class="sub" style="font-size:12px;color:var(--muted)">Connect Gmail, Drive, Docs, media tools, or automation through an MCP server. The server command runs with your user permissions. Never put passwords, API keys, or tokens in these fields.</div>
+  <label class="field">Service<select id="mcpService"><option value="MCP">Generic MCP</option><option value="Gmail">Gmail</option><option value="Google Drive">Google Drive</option><option value="Google Docs">Google Docs</option><option value="Image / video generation">Image / video generation</option><option value="Automation">Automation</option></select></label>
+  <label class="field">Connection name<input id="mcpName" type="text" maxlength="80" placeholder="e.g. google-workspace"></label>
+  <label class="field">Server command<input id="mcpCommand" type="text" placeholder="e.g. npx"></label>
+  <label class="field">Arguments (JSON array)<input id="mcpArgs" type="text" placeholder='["-y", "package-name"]'></label>
+  <div style="display:flex;gap:8px;align-items:center"><button id="addMcp">Add connection</button><button id="refreshMcp">Refresh</button><span id="mcpStatus" class="sub" aria-live="polite"></span></div>
+  <div id="mcpConnections"></div>
+  <div id="mcpTools" class="sub" style="font-size:12px;white-space:pre-wrap"></div>
+  <hr>
   <div class="field">System prompt<textarea id="sSystem" rows="3" placeholder="Optional instructions for every conversation"></textarea></div>
   <div class="field">Temperature <span id="tVal"></span><input type="range" id="sTemp" min="0" max="1.5" step="0.05"></div>
   <div class="field">Max reply tokens<input type="number" id="sMax" min="16" max="8192" step="16"></div>
@@ -160,6 +175,8 @@ let cfg = Object.assign({ system: '', temp: 0.7, max: 1024, web: false, model: '
 if (!['chat', 'project'].includes(cfg.mode)) cfg.mode = 'chat';
 let busy = false, ctrl = null, downloaded = [];
 let projectFiles = [];
+let fileAttachments = [];
+let analyzedAttachmentSignature = '', attachmentAnalysisPending = false, attachmentAnalysisActive = false;
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const chat = () => chats.find(c => c.id === cur);
@@ -200,7 +217,59 @@ function renderMsgs(stick) {
   list.innerHTML = c.messages.map(msgHtml).join('');
   if (stick || near) box.scrollTop = box.scrollHeight;
 }
-function setBusy(b) { busy = b; $('#send').textContent = b ? 'Stop' : 'Send'; $('#send').classList.toggle('primary', !b); }
+function setBusy(b) { busy = b; $('#send').textContent = attachmentAnalysisActive ? 'Analyzing…' : b ? 'Stop' : 'Send'; $('#send').disabled = attachmentAnalysisActive; $('#send').classList.toggle('primary', !b); }
+
+function selectedDocumentContext() {
+  const projectContext = cfg.mode === 'project'
+    ? projectFiles.map(f => '--- ' + f.path + ' ---\n' + f.content)
+    : [];
+  const attachments = fileAttachments.map(f => '--- ' + f.name + ' ---\n' + f.content);
+  return [...projectContext, ...attachments].join('\n\n');
+}
+
+async function analyzeSelectedDocuments() {
+  const context = selectedDocumentContext();
+  if (!context) return;
+  const signature = cfg.mode + '\0' + context;
+  if (analyzedAttachmentSignature === signature) return;
+  if (busy) { attachmentAnalysisPending = true; return; }
+  attachmentAnalysisPending = false;
+  const names = [
+    ...(cfg.mode === 'project' ? projectFiles.map(f => f.path) : []),
+    ...fileAttachments.map(f => f.name),
+  ];
+  const c = ensureChat();
+  c.messages.push({ role: 'user', content: 'Analyze these attached document(s) before answering follow-up questions: ' + names.join(', ') + '. Identify each document type and purpose, summarize its contents, extract important facts and actionable details, and state any uncertainty or extraction limitations. Do not search the web for this analysis.' });
+  const a = { role: 'assistant', content: '', pending: true, status: 'Analyzing attached document(s)…' };
+  c.messages.push(a);
+  save(); renderChats(); renderMsgs(true); attachmentAnalysisActive = true; setBusy(true);
+  ctrl = new AbortController();
+  const history = c.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+  const systemText = [
+    cfg.system.trim(),
+    'Analyze the supplied document contents first. Use only facts supported by the extracted text. Do not invent details or fill gaps with general knowledge. Organize the analysis by document, summarize its purpose and key points, include short supporting excerpts for important claims, and clearly say when information is absent or uncertain.',
+    'Attached document contents:\n' + context,
+  ].filter(Boolean).join('\n\n');
+  history.unshift({ role: 'system', content: systemText });
+  try {
+    const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+      body: JSON.stringify({ model: cfg.model || undefined, messages: history, temperature: cfg.temp, max_tokens: cfg.max, web_search: false, mode: cfg.mode }) });
+    if (!res.ok) { let message = res.status + ''; try { message = (await res.json()).error.message; } catch {} throw new Error(message); }
+    await readSSE(res, ev => {
+      if (ev.type === 'status') a.status = ev.text;
+      else if (ev.type === 'token') { a.content += ev.text; a.status = ''; }
+      else if (ev.type === 'done') a.stats = ev.stats;
+      else if (ev.type === 'error') a.error = ev.message;
+      renderMsgs();
+    });
+    if (!a.error && !a.stopped) analyzedAttachmentSignature = signature;
+  } catch (error) {
+    if (error.name === 'AbortError') a.stopped = true;
+    else a.error = error.message || String(error);
+  }
+  a.pending = false; a.status = ''; ctrl = null; attachmentAnalysisActive = false; setBusy(false); save(); renderMsgs(); pollStatus();
+  if (attachmentAnalysisPending) analyzeSelectedDocuments();
+}
 
 /* ---------- chat ---------- */
 async function readSSE(res, onEvent) {
@@ -216,7 +285,7 @@ async function readSSE(res, onEvent) {
   }
 }
 async function send() {
-  if (busy) { if (ctrl) ctrl.abort(); return; }
+  if (busy) { if (!attachmentAnalysisActive && ctrl) ctrl.abort(); return; }
   const text = $('#input').value.trim(); if (!text) return;
   const c = ensureChat();
   if (!c.messages.length) c.title = text.slice(0, 40);
@@ -229,7 +298,10 @@ async function send() {
   const projectContext = cfg.mode === 'project' && projectFiles.length
     ? 'User-selected project files for reference:\n' + projectFiles.map(f => '--- ' + f.path + ' ---\n' + f.content).join('\n\n')
     : '';
-  const systemText = [cfg.system.trim(), projectContext].filter(Boolean).join('\n\n');
+  const attachedContext = fileAttachments.length
+    ? 'User-attached documents for reference:\n' + fileAttachments.map(f => '--- ' + f.name + ' ---\n' + f.content).join('\n\n')
+    : '';
+  const systemText = [cfg.system.trim(), projectContext, attachedContext].filter(Boolean).join('\n\n');
   if (systemText) history.unshift({ role: 'system', content: systemText });
   try {
     const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
@@ -247,6 +319,7 @@ async function send() {
     if (e.name === 'AbortError') a.stopped = true; else a.error = e.message || String(e);
   }
   a.pending = false; a.status = ''; ctrl = null; setBusy(false); save(); renderMsgs(); pollStatus();
+  if (attachmentAnalysisPending) analyzeSelectedDocuments();
 }
 
 /* ---------- models ---------- */
@@ -285,13 +358,48 @@ async function searchRemoteModels(query) {
     if (!res.ok) throw new Error(data.error?.message || res.statusText);
     const models = data.models || [];
     if (!models.length) { el.textContent = 'No GGUF repositories found.'; return; }
-    el.innerHTML = models.map(m => {
+    el.innerHTML = models.map((m, i) => {
       const repo = String(m.id || '');
       const href = 'https://huggingface.co/' + repo.split('/').map(encodeURIComponent).join('/');
       const tags = (m.tags || []).filter(t => /gguf|text-generation|image-text-to-text/i.test(t)).slice(0, 3);
-      return '<div class="row"><div class="info"><a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(repo) + '</a><div class="sub">' + Number(m.downloads || 0).toLocaleString() + ' downloads · ' + Number(m.likes || 0).toLocaleString() + ' likes' + (tags.length ? ' · ' + tags.map(esc).join(', ') : '') + '</div></div></div>';
+      return '<div class="row remoteRepo" data-repo="' + esc(repo) + '"><div class="info"><a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(repo) + '</a><div class="sub">' + Number(m.downloads || 0).toLocaleString() + ' downloads · ' + Number(m.likes || 0).toLocaleString() + ' likes' + (tags.length ? ' · ' + tags.map(esc).join(', ') : '') + '</div><div class="remoteFiles" id="remoteFiles' + i + '"></div></div><button class="showFiles" data-target="remoteFiles' + i + '">GGUF files</button></div>';
     }).join('');
+    el.querySelectorAll('button.showFiles').forEach(button => button.onclick = () => showRemoteFiles(button.closest('.remoteRepo').dataset.repo, button));
   } catch (e) { el.textContent = 'Search failed: ' + (e.message || e); }
+}
+async function showRemoteFiles(repo, button) {
+  const panel = document.getElementById(button.dataset.target);
+  if (panel.dataset.loaded === 'true') { panel.hidden = !panel.hidden; return; }
+  panel.hidden = false; panel.textContent = 'Loading GGUF files…'; button.disabled = true;
+  try {
+    const res = await fetch('/api/model-files?repo=' + encodeURIComponent(repo));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    if (!data.files.length) { panel.textContent = 'No root-level GGUF files found.'; panel.dataset.loaded = 'true'; return; }
+    panel.innerHTML = data.files.map((file, i) => '<div class="row" data-file="' + esc(file.path) + '"><div class="info"><span>' + esc(file.path) + '</span><div class="sub">' + gb(file.size) + (file.sha256 ? ' · SHA-256 available' : ' · checksum calculated after download') + '</div><div class="bar" hidden><i></i></div><div class="sub st"></div></div><button class="downloadRemote">Download</button></div>').join('');
+    panel.dataset.loaded = 'true';
+    panel.querySelectorAll('button.downloadRemote').forEach(downloadButton => downloadButton.onclick = () => pullRemote(repo, downloadButton.closest('.row'), downloadButton));
+  } catch (e) { panel.textContent = 'Could not list files: ' + (e.message || e); }
+  finally { button.disabled = false; }
+}
+async function pullRemote(repo, row, btn) {
+  btn.disabled = true; const bar = row.querySelector('.bar'), fill = bar.querySelector('i'), st = row.querySelector('.st');
+  bar.hidden = false; st.textContent = 'Starting verified download…';
+  try {
+    const res = await fetch('/api/pull-remote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo, file: row.dataset.file }) });
+    if (!res.ok) { let message = res.status + ''; try { message = (await res.json()).error.message; } catch {} throw new Error(message); }
+    let failed = null;
+    await readSSE(res, ev => {
+      if (ev.type === 'file') st.textContent = ev.file;
+      else if (ev.type === 'progress') { fill.style.width = (100 * ev.downloaded / ev.total).toFixed(1) + '%'; st.textContent = gb(ev.downloaded) + ' / ' + gb(ev.total) + ' · ' + (ev.bps / 1e6).toFixed(1) + ' MB/s'; }
+      else if (ev.type === 'verifying') st.textContent = 'Verifying SHA-256…';
+      else if (ev.type === 'done') { fill.style.width = '100%'; st.textContent = ev.already ? 'Already downloaded' : ev.verified ? 'SHA-256 verified and ready' : 'Downloaded; upstream SHA-256 unavailable'; if (!/(mmproj|projector|adapter|-mtp|-of-)/i.test(row.dataset.file)) cfg.model = ev.spec; save(); }
+      else if (ev.type === 'error') failed = ev.message;
+    });
+    if (failed) throw new Error(failed);
+    await loadModels();
+    btn.textContent = 'Downloaded';
+  } catch (e) { st.textContent = 'Download failed: ' + (e.message || e); btn.disabled = false; }
 }
 async function pull(row, btn) {
   btn.disabled = true; const bar = row.querySelector('.bar'), fill = bar.querySelector('i'), st = row.querySelector('.st');
@@ -346,10 +454,39 @@ $('#addProjectFile').onclick = async () => {
     projectFiles = projectFiles.filter(f => f.path !== data.path);
     projectFiles.push(data);
     renderProjectFiles();
+    analyzeSelectedDocuments();
   } catch (e) { $('#projectContext').textContent = 'Could not attach file: ' + (e.message || e); }
   finally { button.disabled = false; }
 };
 $('#clearProjectFiles').onclick = () => { projectFiles = []; renderProjectFiles(); };
+$('#pickFiles').onclick = () => $('#filePicker').click();
+$('#filePicker').onchange = async e => {
+  const selected = [...e.target.files];
+  for (const file of selected) {
+    if (fileAttachments.length >= 8) { $('#attachmentNames').textContent = 'Up to 8 files can be attached'; break; }
+    if (file.size > 8 * 1024 * 1024) { $('#attachmentNames').textContent = file.name + ' exceeds the 8 MiB limit'; continue; }
+    try {
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not read ' + file.name));
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/attachment/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, data_base64: base64 }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || res.statusText);
+      const replaced = fileAttachments.filter(f => f.name !== data.name);
+      const attachedBytes = new Blob([...replaced.map(f => f.content), data.content]).size;
+      if (attachedBytes > 512 * 1024) throw new Error('combined extracted attachment text exceeds the 512 KiB limit');
+      fileAttachments = fileAttachments.filter(f => f.name !== data.name);
+      fileAttachments.push(data);
+      $('#attachmentNames').textContent = fileAttachments.map(f => f.name).join(', ') + ' · attached in Chat and Project modes';
+    } catch (error) { $('#attachmentNames').textContent = 'Could not attach ' + file.name + ': ' + (error.message || error); }
+  }
+  e.target.value = '';
+  analyzeSelectedDocuments();
+};
+$('#clearAttachments').onclick = () => { fileAttachments = []; $('#attachmentNames').textContent = 'No files attached'; };
 $('#web').onchange = e => { cfg.web = e.target.checked; save(); };
 $('#models').onclick = openModels;
 $('#modelSearch').addEventListener('input', e => {
@@ -359,6 +496,57 @@ $('#modelSearch').addEventListener('input', e => {
 });
 $('#free').onclick = async () => { await fetch('/api/unload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); setTimeout(pollStatus, 300); };
 $('#settings').onclick = () => { $('#sSystem').value = cfg.system; $('#sTemp').value = cfg.temp; $('#tVal').textContent = cfg.temp; $('#sMax').value = cfg.max; $('#dlgSettings').showModal(); };
+$('#settings').addEventListener('click', loadMcpConnections);
+async function loadMcpConnections() {
+  const status = $('#mcpStatus');
+  status.textContent = 'Loading connections…';
+  try {
+    const res = await fetch('/api/integrations/mcp');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    const list = $('#mcpConnections');
+    if (!data.servers.length) { list.textContent = 'No integrations connected.'; status.textContent = ''; return; }
+    list.innerHTML = data.servers.map(server => '<div class="row" data-name="' + esc(server.name) + '"><div class="info"><strong>' + esc(server.service) + '</strong> · ' + esc(server.name) + '<div class="sub">' + esc(server.command) + ' · Starts when tools are discovered or called</div></div><button class="discoverMcp">Discover tools</button><button class="removeMcp" title="Remove connection">Remove</button></div>').join('');
+    list.querySelectorAll('.discoverMcp').forEach(button => button.onclick = () => discoverMcpTools(button.closest('.row').dataset.name));
+    list.querySelectorAll('.removeMcp').forEach(button => button.onclick = () => removeMcpConnection(button.closest('.row').dataset.name));
+    status.textContent = '';
+  } catch (error) { status.textContent = 'Could not load connections: ' + (error.message || error); }
+}
+$('#addMcp').onclick = async () => {
+  const status = $('#mcpStatus');
+  let args;
+  try { args = JSON.parse($('#mcpArgs').value || '[]'); } catch { status.textContent = 'Arguments must be a JSON array.'; return; }
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) { status.textContent = 'Arguments must be a JSON array of strings.'; return; }
+  try {
+    const res = await fetch('/api/integrations/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ service: $('#mcpService').value, name: $('#mcpName').value.trim(), command: $('#mcpCommand').value.trim(), args }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    $('#mcpName').value = ''; $('#mcpCommand').value = ''; $('#mcpArgs').value = '';
+    status.textContent = 'Connection saved.';
+    await loadMcpConnections();
+  } catch (error) { status.textContent = 'Could not add connection: ' + (error.message || error); }
+};
+$('#refreshMcp').onclick = loadMcpConnections;
+async function removeMcpConnection(name) {
+  if (!confirm('Remove MCP connection "' + name + '"?')) return;
+  try {
+    const res = await fetch('/api/integrations/mcp/' + encodeURIComponent(name), { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    $('#mcpTools').textContent = '';
+    await loadMcpConnections();
+  } catch (error) { $('#mcpStatus').textContent = 'Could not remove connection: ' + (error.message || error); }
+}
+async function discoverMcpTools(name) {
+  const output = $('#mcpTools'); output.textContent = 'Starting connection to ' + name + '…';
+  try {
+    const res = await fetch('/api/integrations/mcp/' + encodeURIComponent(name) + '/tools');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.statusText);
+    const tools = data.tools || [];
+    output.textContent = tools.length ? name + ' tools:\n' + tools.map(tool => '• ' + tool.name + (tool.description ? ': ' + tool.description : '')).join('\n') : 'No tools reported by ' + name + '.';
+  } catch (error) { output.textContent = 'Could not discover tools: ' + (error.message || error); }
+}
 $('#sSystem').oninput = e => { cfg.system = e.target.value; save(); };
 $('#sTemp').oninput = e => { cfg.temp = +e.target.value; $('#tVal').textContent = cfg.temp; save(); };
 $('#sMax').oninput = e => { cfg.max = Math.max(16, +e.target.value || 1024); save(); };

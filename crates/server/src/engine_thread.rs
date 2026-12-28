@@ -136,15 +136,25 @@ fn run(
         };
 
         // (Re)load if a different model is requested.
-        if current.as_ref().map(|(p, _)| p != &job.path).unwrap_or(true) {
+        if current
+            .as_ref()
+            .map(|(p, _)| p != &job.path)
+            .unwrap_or(true)
+        {
             current = None; // drop the old model first so both are never in RAM together
             set(&|s, _| {
                 *s = Status::default();
                 s.busy = true;
             });
-            let _ = job.events.send(Event::Status(format!("Loading {}…", job.label)));
+            let _ = job
+                .events
+                .send(Event::Status(format!("Loading {}…", job.label)));
             let hw_threads = n_threads;
-            let opts = LoadOptions { n_ctx, n_threads: hw_threads, verbose };
+            let opts = LoadOptions {
+                n_ctx,
+                n_threads: hw_threads,
+                verbose,
+            };
             let t0 = Instant::now();
             match rusllama_engine::load(&job.path, &opts) {
                 Ok(b) => {
@@ -165,7 +175,9 @@ fn run(
                 }
                 Err(e) => {
                     set(&|s, _| *s = Status::default());
-                    let _ = job.events.send(Event::Error(format!("could not load model: {e}")));
+                    let _ = job
+                        .events
+                        .send(Event::Error(format!("could not load model: {e}")));
                     continue;
                 }
             }

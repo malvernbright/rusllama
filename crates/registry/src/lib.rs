@@ -42,6 +42,149 @@ pub struct ModelSearchResult {
     pub pipeline_tag: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GgufFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+fn valid_hf_repo(repo: &str) -> bool {
+    let parts: Vec<_> = repo.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && *part != "."
+                && *part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+}
+
+/// List single-file GGUF candidates from a public or token-accessible Hugging Face repository.
+pub fn list_gguf_files(repo: &str) -> Result<Vec<GgufFile>> {
+    if !valid_hf_repo(repo) {
+        bail!("repository must have the form owner/name");
+    }
+    let ep = endpoint();
+    let url = format!("{ep}/api/models/{repo}/tree/main?recursive=false&expand=true");
+    let mut request = agent().get(&url);
+    if let Some(t) = token() {
+        request = request.set("Authorization", &format!("Bearer {t}"));
+    }
+    let response = request
+        .call()
+        .map_err(|e| anyhow!("could not list files in {repo}: {e}"))?;
+    let body = response
+        .into_string()
+        .context("could not read Hugging Face file listing")?;
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(&body).context("unexpected Hugging Face file listing format")?;
+    let mut files: Vec<GgufFile> = entries
+        .iter()
+        .filter_map(|item| {
+            let path = item.get("path")?.as_str()?;
+            let lower = path.to_ascii_lowercase();
+            if !lower.ends_with(".gguf")
+                || path.contains('/')
+                || path.contains('\\')
+                || lower.contains("mmproj")
+                || lower.contains("projector")
+                || lower.contains("adapter")
+                || lower.contains("-mtp")
+                || lower.contains("-of-")
+            {
+                return None;
+            }
+            let size = item
+                .get("lfs")
+                .and_then(|v| v.get("size"))
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| item.get("size").and_then(serde_json::Value::as_u64))?;
+            let sha256 = item
+                .get("lfs")
+                .and_then(|v| v.get("oid"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| looks_like_sha256(s))
+                .map(str::to_string);
+            Some(GgufFile {
+                path: path.into(),
+                size,
+                sha256,
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+fn encode_file_path(file: &str) -> String {
+    file.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Resolve one selected root-level GGUF file and download/register it in the local model store.
+pub fn fetch_gguf(
+    repo: &str,
+    file: &str,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(PathBuf, bool, bool, String)> {
+    if !valid_hf_repo(repo)
+        || file.contains('/')
+        || file.contains('\\')
+        || !file.to_ascii_lowercase().ends_with(".gguf")
+    {
+        bail!("invalid GGUF repository or filename");
+    }
+    let listing = list_gguf_files(repo)?;
+    let entry = listing
+        .iter()
+        .find(|candidate| candidate.path == file)
+        .ok_or_else(|| anyhow!("{file} is not a selectable GGUF file in {repo}"))?;
+    let verified = entry.sha256.is_some();
+    let remote = RemoteFile {
+        repo: repo.into(),
+        file: file.into(),
+        url: format!(
+            "{}/{repo}/resolve/main/{}",
+            endpoint(),
+            encode_file_path(file)
+        ),
+        size: entry.size,
+        sha256: entry.sha256.clone(),
+    };
+    let store = Store::open();
+    let dest = store.path_for(repo, file);
+    if dest.exists() {
+        return Ok((
+            dest,
+            true,
+            verified,
+            entry.sha256.clone().unwrap_or_default(),
+        ));
+    }
+    download(&remote, &dest, progress)?;
+    let sha256 = sha256_file(&dest)?;
+    store.save_meta(&Meta {
+        model_id: repo.into(),
+        model_name: repo.into(),
+        quant: file.into(),
+        repo: repo.into(),
+        file: file.into(),
+        size_bytes: entry.size,
+        sha256: sha256.clone(),
+    })?;
+    Ok((dest, false, verified, sha256))
+}
+
 /// Search public Hugging Face repositories tagged for GGUF models.
 pub fn search_gguf_models(query: &str, limit: usize) -> Result<Vec<ModelSearchResult>> {
     let query = query.trim();
@@ -94,7 +237,9 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> Self {
-        Store { root: home().join("models") }
+        Store {
+            root: home().join("models"),
+        }
     }
 
     pub fn dir_for(&self, repo: &str) -> PathBuf {
@@ -114,23 +259,40 @@ impl Store {
 
     pub fn list(&self) -> Vec<LocalModel> {
         let mut out = Vec::new();
-        let Ok(dirs) = fs::read_dir(&self.root) else { return out };
+        let Ok(dirs) = fs::read_dir(&self.root) else {
+            return out;
+        };
         for d in dirs.flatten() {
-            let Ok(files) = fs::read_dir(d.path()) else { continue };
+            let Ok(files) = fs::read_dir(d.path()) else {
+                continue;
+            };
             for f in files.flatten() {
                 let mp = f.path();
                 if mp.extension().map_or(true, |e| e != "json") {
                     continue;
                 }
-                let Ok(s) = fs::read_to_string(&mp) else { continue };
-                let Ok(meta) = serde_json::from_str::<Meta>(&s) else { continue };
+                let Ok(s) = fs::read_to_string(&mp) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<Meta>(&s) else {
+                    continue;
+                };
                 let path = self.path_for(&meta.repo, &meta.file);
                 if path.exists() {
-                    out.push(LocalModel { meta, path, meta_path: mp });
+                    out.push(LocalModel {
+                        meta,
+                        path,
+                        meta_path: mp,
+                    });
                 }
             }
         }
-        out.sort_by(|a, b| a.meta.model_id.cmp(&b.meta.model_id).then(a.meta.quant.cmp(&b.meta.quant)));
+        out.sort_by(|a, b| {
+            a.meta
+                .model_id
+                .cmp(&b.meta.model_id)
+                .then(a.meta.quant.cmp(&b.meta.quant))
+        });
         out
     }
 
@@ -247,7 +409,8 @@ fn resolve_by_listing(a: &ureq::Agent, ep: &str, repo: &str, quant: &str) -> Res
         other => anyhow!("could not list files of {repo}: {other}"),
     })?;
     let body = resp.into_string().context("could not read file listing")?;
-    let items: Vec<serde_json::Value> = serde_json::from_str(&body).context("unexpected file listing format")?;
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(&body).context("unexpected file listing format")?;
     let q = quant.to_lowercase();
     let mut cands: Vec<(String, u64, Option<String>)> = items
         .iter()
@@ -257,8 +420,16 @@ fn resolve_by_listing(a: &ureq::Agent, ep: &str, repo: &str, quant: &str) -> Res
             if !lower.ends_with(".gguf") || !lower.contains(&q) || lower.contains("-of-0") {
                 return None;
             }
-            let size = it.get("lfs").and_then(|l| l.get("size")).or_else(|| it.get("size"))?.as_u64()?;
-            let sha = it.get("lfs").and_then(|l| l.get("oid")).and_then(|o| o.as_str()).map(String::from);
+            let size = it
+                .get("lfs")
+                .and_then(|l| l.get("size"))
+                .or_else(|| it.get("size"))?
+                .as_u64()?;
+            let sha = it
+                .get("lfs")
+                .and_then(|l| l.get("oid"))
+                .and_then(|o| o.as_str())
+                .map(String::from);
             Some((path.to_string(), size, sha))
         })
         .collect();
@@ -291,7 +462,11 @@ enum OpenErr {
     Net(String),
 }
 
-fn open(a: &ureq::Agent, start_url: &str, range_start: u64) -> std::result::Result<ureq::Response, OpenErr> {
+fn open(
+    a: &ureq::Agent,
+    start_url: &str,
+    range_start: u64,
+) -> std::result::Result<ureq::Response, OpenErr> {
     let ep_host = host_of(&endpoint()).to_string();
     let tok = token();
     let mut url = start_url.to_string();
@@ -307,7 +482,9 @@ fn open(a: &ureq::Agent, start_url: &str, range_start: u64) -> std::result::Resu
         }
         match req.call() {
             Ok(r) if (300..400).contains(&r.status()) => {
-                let loc = r.header("location").ok_or_else(|| OpenErr::Net("redirect without location".into()))?;
+                let loc = r
+                    .header("location")
+                    .ok_or_else(|| OpenErr::Net("redirect without location".into()))?;
                 url = absolutize(&url, loc);
             }
             Ok(r) => return Ok(r),
@@ -319,7 +496,11 @@ fn open(a: &ureq::Agent, start_url: &str, range_start: u64) -> std::result::Resu
 }
 
 /// Download `remote` into `dest` (resuming `dest.part` if present) and verify SHA-256.
-pub fn download(remote: &RemoteFile, dest: &Path, on_progress: &mut dyn FnMut(Progress)) -> Result<()> {
+pub fn download(
+    remote: &RemoteFile,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -376,7 +557,12 @@ pub fn download(remote: &RemoteFile, dest: &Path, on_progress: &mut dyn FnMut(Pr
                     file.write_all(&buf[..n])?;
                     done += n as u64;
                     let bps = (done - base) as f64 / t0.elapsed().as_secs_f64().max(0.001);
-                    on_progress(Progress { downloaded: done, total: remote.size, bytes_per_sec: bps, done: false });
+                    on_progress(Progress {
+                        downloaded: done,
+                        total: remote.size,
+                        bytes_per_sec: bps,
+                        done: false,
+                    });
                 }
                 Err(e) => {
                     attempts += 1;
@@ -405,7 +591,12 @@ pub fn download(remote: &RemoteFile, dest: &Path, on_progress: &mut dyn FnMut(Pr
         }
     }
 
-    on_progress(Progress { downloaded: remote.size, total: remote.size, bytes_per_sec: 0.0, done: true });
+    on_progress(Progress {
+        downloaded: remote.size,
+        total: remote.size,
+        bytes_per_sec: 0.0,
+        done: true,
+    });
 
     if let Some(expected) = &remote.sha256 {
         let actual = sha256_file(&part)?;
@@ -432,7 +623,6 @@ pub fn sha256_file(p: &Path) -> Result<String> {
     Ok(format!("{:x}", h.finalize()))
 }
 
-
 // ------------------------------------------------------ resolving local models
 
 /// A model file on disk, ready to load.
@@ -449,8 +639,29 @@ pub struct ModelRef {
 pub fn resolve_local(spec: &str) -> Result<ModelRef> {
     let p = Path::new(spec);
     if spec.ends_with(".gguf") && p.exists() {
-        let label = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| spec.into());
-        return Ok(ModelRef { path: p.to_path_buf(), model_id: None, quant: None, label });
+        let label = p
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| spec.into());
+        return Ok(ModelRef {
+            path: p.to_path_buf(),
+            model_id: None,
+            quant: None,
+            label,
+        });
+    }
+    let store = Store::open();
+    if let Some(model) = store
+        .list()
+        .into_iter()
+        .find(|m| format!("{}:{}", m.meta.model_id, m.meta.quant) == spec)
+    {
+        return Ok(ModelRef {
+            path: model.path,
+            model_id: Some(model.meta.model_id),
+            quant: Some(model.meta.quant.clone()),
+            label: format!("{} ({})", model.meta.model_name, model.meta.quant),
+        });
     }
     let (name, q) = rusllama_catalog::split_spec(spec);
     let models = rusllama_catalog::load();
@@ -458,7 +669,6 @@ pub fn resolve_local(spec: &str) -> Result<ModelRef> {
         [m] => m.id.clone(),
         _ => name.clone(),
     };
-    let store = Store::open();
     match store.find(&id, q.as_deref()).first() {
         Some(m) => Ok(ModelRef {
             path: m.path.clone(),
@@ -466,6 +676,8 @@ pub fn resolve_local(spec: &str) -> Result<ModelRef> {
             quant: Some(m.meta.quant.clone()),
             label: format!("{} ({})", m.meta.model_name, m.meta.quant),
         }),
-        None => bail!("'{spec}' is not downloaded. Run `rusllama pull {spec}` first (see `rusllama list`)."),
+        None => bail!(
+            "'{spec}' is not downloaded. Run `rusllama pull {spec}` first (see `rusllama list`)."
+        ),
     }
 }

@@ -1,6 +1,6 @@
-mod mcp;
 mod memory;
 mod rag;
+use agent::mcp;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -186,6 +186,7 @@ fn mcp_command(command: McpCommand) -> Result<()> {
         } => {
             mcp::add(mcp::Server {
                 name: name.clone(),
+                service: "MCP".into(),
                 command,
                 args,
             })?;

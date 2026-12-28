@@ -12,15 +12,21 @@ use std::time::Duration;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Server {
     pub name: String,
+    #[serde(default = "default_service")]
+    pub service: String,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
 }
 
+fn default_service() -> String {
+    "MCP".into()
+}
+
 fn config_path() -> Result<PathBuf> {
     let home = std::env::var_os("RUSLLAMA_HOME")
         .map(PathBuf::from)
-        .or_else(dirs::home_dir)
+        .or_else(|| dirs::home_dir().map(|path| path.join(".rusllama")))
         .context("could not determine home directory")?;
     Ok(home.join("agent").join("mcp.json"))
 }

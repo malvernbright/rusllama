@@ -16,6 +16,19 @@ Run LLMs locally, sized to your machine. CPU-first; GPU support comes later.
 
 ## Usage
 
+### Install prebuilt binaries
+
+Linux x86_64 and macOS x86_64/arm64 users can install both `rusllama` and `agent` without Rust:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/malvernbright/rusllama/main/install.sh | bash
+```
+
+The installer verifies the release archive's SHA-256 before placing binaries in `~/.local/bin`.
+Set `RUSLLAMA_INSTALL_DIR` to choose another destination or `RUSLLAMA_VERSION` to install a tagged
+release. Add the install directory to `PATH` if your shell does not already include it. New release
+archives are published by pushing a `v*` tag.
+
 ```sh
 cargo build --release
 ./target/release/rusllama system

@@ -43,14 +43,38 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// e.g. "Tuesday, 1 December 2026 (UTC)"
 pub fn date_line(epoch_secs: u64) -> String {
     const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August", "September",
-        "October", "November", "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
-    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
     let days = (epoch_secs / 86_400) as i64;
     let (y, m, d) = civil_from_days(days);
     let wd = (days + 4).rem_euclid(7) as usize; // 1970-01-01 was a Thursday
-    format!("{}, {} {} {} (UTC)", DAYS[wd], d, MONTHS[(m - 1) as usize], y)
+    format!(
+        "{}, {} {} {} (UTC)",
+        DAYS[wd],
+        d,
+        MONTHS[(m - 1) as usize],
+        y
+    )
 }
 
 pub fn today() -> String {
@@ -195,7 +219,11 @@ pub fn parse_ddg(html: &str) -> Vec<Source> {
             })
             .unwrap_or_default();
         if !title.is_empty() {
-            out.push(Source { title, url, snippet });
+            out.push(Source {
+                title,
+                url,
+                snippet,
+            });
         }
     }
     out
@@ -258,11 +286,16 @@ fn host_is_private(url: &str) -> bool {
     } else {
         host.rsplit_once(':').map_or(host, |(h, _)| h)
     };
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+    if host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
         return true;
     }
     match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
+        Ok(IpAddr::V4(ip)) => {
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
+        }
         Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified(),
         Err(_) => false,
     }
@@ -276,7 +309,10 @@ pub fn fetch_text(url: &str, max_chars: usize) -> Result<String> {
     if host_is_private(url) && std::env::var("RUSLLAMA_ALLOW_PRIVATE_FETCH").is_err() {
         bail!("refusing to fetch a local/private address");
     }
-    let resp = agent().get(url).call().map_err(|e| anyhow!("fetch failed: {e}"))?;
+    let resp = agent()
+        .get(url)
+        .call()
+        .map_err(|e| anyhow!("fetch failed: {e}"))?;
     let ct = resp.content_type().to_lowercase();
     if !(ct.contains("text/html") || ct.contains("text/plain") || ct.contains("xml")) {
         bail!("not a text page ({ct})");
@@ -289,20 +325,27 @@ pub fn fetch_text(url: &str, max_chars: usize) -> Result<String> {
 
 pub fn html_to_text(html: &str) -> String {
     let mut s = html.to_string();
-    for tag in ["script", "style", "noscript", "svg", "nav", "footer", "header", "form", "aside"] {
+    for tag in [
+        "script", "style", "noscript", "svg", "nav", "footer", "header", "form", "aside",
+    ] {
         s = remove_blocks(&s, tag);
     }
     // prefer the main article body when there is one
     let lower = s.to_lowercase();
     for tag in ["article", "main"] {
-        if let (Some(a), Some(b)) = (lower.find(&format!("<{tag}")), lower.rfind(&format!("</{tag}>"))) {
+        if let (Some(a), Some(b)) = (
+            lower.find(&format!("<{tag}")),
+            lower.rfind(&format!("</{tag}>")),
+        ) {
             if b > a && b - a > 600 {
                 s = s[a..b].to_string();
                 break;
             }
         }
     }
-    for t in ["</p>", "</div>", "</li>", "</h1>", "</h2>", "</h3>", "<br>", "<br/>", "<br />", "</tr>"] {
+    for t in [
+        "</p>", "</div>", "</li>", "</h1>", "</h2>", "</h3>", "<br>", "<br/>", "<br />", "</tr>",
+    ] {
         s = s.replace(t, &format!("{t}\n"));
     }
     clean_lines(&decode_entities(&strip_tags(&s)))
@@ -365,7 +408,10 @@ pub fn decode_entities(s: &str) -> String {
 }
 
 fn clean(s: &str) -> String {
-    decode_entities(s).split_whitespace().collect::<Vec<_>>().join(" ")
+    decode_entities(s)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn clean_lines(s: &str) -> String {
@@ -425,7 +471,11 @@ Cite sources as [1], [2]. If the results do not contain the answer, say so inste
     }
 
     // Pass 2: spend what is left on page excerpts, split evenly.
-    let n_pages = pages.iter().filter(|(i, _)| *i < entries.len()).count().max(1);
+    let n_pages = pages
+        .iter()
+        .filter(|(i, _)| *i < entries.len())
+        .count()
+        .max(1);
     let per_page = (remaining / n_pages).min(1200);
 
     let mut s = header;
@@ -457,7 +507,10 @@ mod tests {
 
     #[test]
     fn percent_decoding() {
-        assert_eq!(percent_decode("https%3A%2F%2Fexample.com%2Fa%3Fb%3D1"), "https://example.com/a?b=1");
+        assert_eq!(
+            percent_decode("https%3A%2F%2Fexample.com%2Fa%3Fb%3D1"),
+            "https://example.com/a?b=1"
+        );
         assert_eq!(percent_decode("a+b%20c"), "a b c");
         assert_eq!(percent_decode("100%"), "100%"); // dangling % is kept
     }
@@ -489,8 +542,18 @@ mod tests {
 
     #[test]
     fn parses_searxng_and_brave() {
-        let s = parse_searxng(r#"{"results":[{"title":"T","url":"https://a.b","content":"C &amp; D"},{"url":"x"}]}"#).unwrap();
-        assert_eq!(s, vec![Source { title: "T".into(), url: "https://a.b".into(), snippet: "C & D".into() }]);
+        let s = parse_searxng(
+            r#"{"results":[{"title":"T","url":"https://a.b","content":"C &amp; D"},{"url":"x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s,
+            vec![Source {
+                title: "T".into(),
+                url: "https://a.b".into(),
+                snippet: "C & D".into()
+            }]
+        );
         let b = parse_brave(r#"{"web":{"results":[{"title":"B","url":"https://c.d","description":"hello <strong>world</strong>"}]}}"#).unwrap();
         assert_eq!(b[0].snippet, "hello world");
     }
@@ -511,7 +574,14 @@ mod tests {
 
     #[test]
     fn blocks_private_hosts() {
-        for u in ["http://localhost:8080/x", "http://127.0.0.1/a", "http://192.168.1.5/", "http://[::1]/", "http://10.0.0.2:81/", "http://user@169.254.1.1/"] {
+        for u in [
+            "http://localhost:8080/x",
+            "http://127.0.0.1/a",
+            "http://192.168.1.5/",
+            "http://[::1]/",
+            "http://10.0.0.2:81/",
+            "http://user@169.254.1.1/",
+        ] {
             assert!(host_is_private(u), "{u}");
         }
         assert!(!host_is_private("https://example.com/"));
@@ -520,9 +590,19 @@ mod tests {
 
     #[test]
     fn grounded_prompt_has_sources_and_question() {
-        let s = vec![Source { title: "T".into(), url: "https://a.b".into(), snippet: "snip".into() }];
+        let s = vec![Source {
+            title: "T".into(),
+            url: "https://a.b".into(),
+            snippet: "snip".into(),
+        }];
         let page = "word ".repeat(400);
-        let p = grounded_prompt("What happened?", &s, &[(0, page)], "Tuesday, 1 December 2026 (UTC)", 5000);
+        let p = grounded_prompt(
+            "What happened?",
+            &s,
+            &[(0, page)],
+            "Tuesday, 1 December 2026 (UTC)",
+            5000,
+        );
         assert!(p.contains("[1] T (https://a.b)"));
         assert!(p.contains("Excerpt: word"));
         assert!(p.ends_with("Question: What happened?"));
@@ -531,13 +611,21 @@ mod tests {
     #[test]
     fn grounded_prompt_respects_budget() {
         let many: Vec<Source> = (0..8)
-            .map(|i| Source { title: format!("Title {i}"), url: format!("https://example.com/{i}"), snippet: "snippet words ".repeat(40) })
+            .map(|i| Source {
+                title: format!("Title {i}"),
+                url: format!("https://example.com/{i}"),
+                snippet: "snippet words ".repeat(40),
+            })
             .collect();
         let pages: Vec<(usize, String)> = (0..2).map(|i| (i, "page words ".repeat(300))).collect();
         for budget in [1200usize, 2500, 5000] {
             let p = grounded_prompt("Q?", &many, &pages, "today", budget);
             // the question and header are always kept; everything else must fit the budget
-            assert!(p.len() <= budget + 40, "budget {budget} but prompt is {}", p.len());
+            assert!(
+                p.len() <= budget + 40,
+                "budget {budget} but prompt is {}",
+                p.len()
+            );
             assert!(p.ends_with("Question: Q?"));
         }
         // a tiny budget keeps the question but drops sources rather than overflowing
