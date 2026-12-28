@@ -36,9 +36,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           target: ${{ matrix.target }}
-      - name: Install CMake on macOS
-        if: runner.os == 'macOS'
-        run: brew install cmake
+      # - name: Install CMake on macOS
+      #   if: runner.os == 'macOS'
+      #   run: brew install cmake
       - name: Build binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p rusllama -p agent
       - name: Package and checksum
