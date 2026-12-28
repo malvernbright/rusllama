@@ -5,10 +5,9 @@ edition = "2021"
 description = "Standalone coding agent CLI with modular integrations."
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-reqwest = { version = "0.11", features = ["json"] }
-tokio = { version = "1", features = ["full"] }
-# Add more dependencies as features are implemented
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+dirs.workspace = true
