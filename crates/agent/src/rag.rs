@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -24,11 +24,7 @@ struct Index {
 }
 
 fn index_path() -> Result<PathBuf> {
-    let home = std::env::var_os("RUSLLAMA_HOME")
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .ok_or_else(|| anyhow!("could not determine home directory"))?;
-    Ok(home.join("agent").join("index.json"))
+    agent::data_file("index.json")
 }
 
 fn supported(path: &Path) -> bool {

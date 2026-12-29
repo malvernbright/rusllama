@@ -24,11 +24,7 @@ fn default_service() -> String {
 }
 
 fn config_path() -> Result<PathBuf> {
-    let home = std::env::var_os("RUSLLAMA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|path| path.join(".rusllama")))
-        .context("could not determine home directory")?;
-    Ok(home.join("agent").join("mcp.json"))
+    crate::data_file("mcp.json")
 }
 
 fn load() -> Result<Vec<Server>> {
@@ -191,9 +187,8 @@ fn request(name: &str, method: &str, params: Value) -> Result<Value> {
 }
 
 fn write_message(writer: &mut impl Write, value: Value) -> Result<()> {
-    let body = serde_json::to_vec(&value)?;
-    write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
-    writer.write_all(&body)?;
+    serde_json::to_writer(&mut *writer, &value)?;
+    writer.write_all(b"\n")?;
     writer.flush()?;
     Ok(())
 }

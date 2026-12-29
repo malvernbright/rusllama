@@ -1,4 +1,5 @@
 mod chat;
+mod code;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -83,6 +84,22 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Ask questions about the code in a folder (read-only for now)
+    Code {
+        model: String,
+        /// Project folder the model may read (default: current directory)
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        #[arg(long, default_value_t = 8192)]
+        ctx: u32,
+        #[arg(long, default_value_t = 1024)]
+        max_tokens: usize,
+        /// Ask one question and exit
+        #[arg(short, long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Measure real tokens/sec for a downloaded model
     Bench {
         model: String,
@@ -164,6 +181,9 @@ fn main() -> Result<()> {
         Cmd::Pull { model } => pull(model)?,
         Cmd::Chat { model, ctx, system, temp, max_tokens, prompt, mock, verbose } => {
             chat::cmd_chat(chat::ChatArgs { model, ctx, system, temp, max_tokens, prompt, mock, verbose })?
+        }
+        Cmd::Code { model, dir, ctx, max_tokens, prompt, verbose } => {
+            code::cmd_code(&model, &dir, ctx, max_tokens, prompt, verbose)?
         }
         Cmd::Bench { model, tokens, ctx, calibrate, verbose } => chat::cmd_bench(model, ctx, tokens, calibrate, verbose)?,
         Cmd::Serve { host, port, ctx, idle_secs, no_web, verbose } => {

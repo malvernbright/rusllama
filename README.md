@@ -18,7 +18,9 @@ Run LLMs locally, sized to your machine. CPU-first; GPU support comes later.
 
 ### Install prebuilt binaries
 
-Linux x86_64 and macOS x86_64/arm64 users can install both `rusllama` and `agent` without Rust:
+Linux x86_64 (with AVX2) users can install both `rusllama` and `agent` without Rust once a release
+exists. Elsewhere, including macOS for now, the script builds from source and needs Rust, git, cmake
+and clang.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/malvernbright/rusllama/main/install.sh | bash
@@ -66,6 +68,17 @@ rusllama bench llama3.2:1b --calibrate    # measure real tok/s, correct all esti
 Build requirements for the llama.cpp backend: `cmake`, a C/C++ compiler and `clang`/libclang
 (Arch: `sudo pacman -S --needed cmake base-devel clang`). The first build compiles llama.cpp
 (several minutes). Build without it via `cargo build --no-default-features`.
+
+### Ask about your code (read-only)
+
+```sh
+cd my-project
+rusllama code qwen3-4b                       # interactive
+rusllama code qwen3-4b -p "Where is main?"   # one question
+```
+
+The model can list, read and search files in that folder only. Hidden files such as `.env` are
+skipped. It cannot edit or run anything yet.
 
 ### Web UI + API
 

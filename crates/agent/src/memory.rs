@@ -12,11 +12,7 @@ pub struct Note {
 }
 
 fn path() -> Result<PathBuf> {
-    let home = std::env::var_os("RUSLLAMA_HOME")
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .context("could not determine home directory")?;
-    Ok(home.join("agent").join("memory.json"))
+    agent::data_file("memory.json")
 }
 
 fn load() -> Result<Vec<Note>> {

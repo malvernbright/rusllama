@@ -1,69 +1,98 @@
 #!/usr/bin/env bash
+# Installs rusllama and agent: a prebuilt release if there is one, otherwise from source.
 set -euo pipefail
 
-REPO="malvernbright/rusllama"
-VERSION="${RUSLLAMA_VERSION:-latest}"
-INSTALL_DIR="${RUSLLAMA_INSTALL_DIR:-${HOME}/.local/bin}"
+main() {
+  local repo="malvernbright/rusllama"
+  local version="${RUSLLAMA_VERSION:-latest}"
+  local dir="${RUSLLAMA_INSTALL_DIR:-${HOME}/.local/bin}"
+  local asset="" base status expected actual
+  # Not local: the EXIT trap still needs it after main returns.
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' EXIT
 
-if ! command -v curl >/dev/null 2>&1; then
-  echo "error: curl is required" >&2
-  exit 1
-fi
-if ! command -v tar >/dev/null 2>&1; then
-  echo "error: tar is required" >&2
-  exit 1
-fi
+  need curl
+  need tar
 
-os="$(uname -s)"
-arch="$(uname -m)"
-case "${os}/${arch}" in
-  Linux/x86_64|Linux/amd64) asset="linux-x86_64" ;;
-  Darwin/x86_64) asset="macos-x86_64" ;;
-  Darwin/arm64|Darwin/aarch64) asset="macos-aarch64" ;;
-  *)
-    echo "error: unsupported platform: ${os} ${arch}" >&2
-    echo "Supported platforms: Linux x86_64, macOS x86_64, macOS arm64." >&2
+  case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64 | Linux/amd64)
+      # Release builds need AVX2.
+      if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then asset="linux-x86_64"; fi
+      ;;
+    Darwin/x86_64) asset="macos-x86_64" ;;
+    Darwin/arm64) asset="macos-aarch64" ;;
+  esac
+
+  if [[ "${version}" == "latest" ]]; then
+    base="https://github.com/${repo}/releases/latest/download"
+  else
+    base="https://github.com/${repo}/releases/download/${version}"
+  fi
+
+  status=404
+  if [[ -n "${asset}" ]]; then
+    local archive="rusllama-${asset}.tar.gz"
+    status="$(curl --location --silent --show-error --output "${tmp}/${archive}" \
+      --write-out '%{http_code}' "${base}/${archive}")" || die "download failed; check your connection"
+  fi
+
+  case "${status}" in
+    200)
+      curl --fail --location --silent --show-error "${base}/${archive}.sha256" -o "${tmp}/sum" ||
+        die "the release has no checksum file"
+      expected="$(awk '{print $1}' "${tmp}/sum")"
+      if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "${tmp}/${archive}" | awk '{print $1}')"
+      else
+        need shasum
+        actual="$(shasum -a 256 "${tmp}/${archive}" | awk '{print $1}')"
+      fi
+      [[ -n "${expected}" && "${actual}" == "${expected}" ]] || die "checksum verification failed"
+      tar -xzf "${tmp}/${archive}" -C "${tmp}"
+      ;;
+    404)
+      echo "No prebuilt release for this system, so building from source (this takes several minutes)."
+      build_from_source "${repo}" "${version}"
+      ;;
+    *) die "download failed with HTTP ${status}" ;;
+  esac
+
+  [[ -x "${tmp}/rusllama" && -x "${tmp}/agent" ]] || die "expected binaries are missing"
+  mkdir -p "${dir}"
+  install -m 0755 "${tmp}/rusllama" "${dir}/rusllama"
+  install -m 0755 "${tmp}/agent" "${dir}/agent"
+
+  echo "Installed rusllama and agent to ${dir}"
+  case ":${PATH}:" in
+    *":${dir}:"*) ;;
+    *) echo "Add this to your shell profile: export PATH=\"${dir}:\$PATH\"" ;;
+  esac
+  echo "Run: rusllama serve"
+}
+
+build_from_source() {
+  local repo="$1" version="$2" tool missing=""
+  for tool in cargo git cmake clang; do
+    command -v "${tool}" >/dev/null 2>&1 || missing="${missing} ${tool}"
+  done
+  if [[ -n "${missing}" ]]; then
+    echo "Missing build tools:${missing}" >&2
+    echo "  Arch/CachyOS:  sudo pacman -S --needed rust git base-devel cmake clang openssl" >&2
+    echo "  Ubuntu/Debian: sudo apt install git build-essential cmake clang pkg-config libssl-dev (Rust: https://rustup.rs)" >&2
+    echo "  macOS:         xcode-select --install && brew install cmake rust" >&2
     exit 1
-    ;;
-esac
+  fi
+  local ref=()
+  [[ "${version}" == "latest" ]] || ref=(--tag "${version}")
+  cargo install --git "https://github.com/${repo}" ${ref[@]+"${ref[@]}"} --locked \
+    --root "${tmp}/build" rusllama agent
+  cp "${tmp}/build/bin/rusllama" "${tmp}/build/bin/agent" "${tmp}/"
+}
 
-if [[ "${VERSION}" == "latest" ]]; then
-  release_url="https://github.com/${REPO}/releases/latest/download"
-else
-  release_url="https://github.com/${REPO}/releases/download/${VERSION}"
-fi
-archive="rusllama-${asset}.tar.gz"
-tmp="$(mktemp -d)"
-trap 'rm -rf "${tmp}"' EXIT
-
-curl --fail --location --silent --show-error "${release_url}/${archive}" -o "${tmp}/${archive}"
-curl --fail --location --silent --show-error "${release_url}/${archive}.sha256" -o "${tmp}/${archive}.sha256"
-expected="$(awk '{print $1}' "${tmp}/${archive}.sha256")"
-if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "${tmp}/${archive}" | awk '{print $1}')"
-elif command -v shasum >/dev/null 2>&1; then
-  actual="$(shasum -a 256 "${tmp}/${archive}" | awk '{print $1}')"
-else
-  echo "error: sha256sum or shasum is required to verify the release" >&2
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required"; }
+die() {
+  echo "error: $*" >&2
   exit 1
-fi
-if [[ -z "${expected}" || "${actual}" != "${expected}" ]]; then
-  echo "error: release checksum verification failed" >&2
-  exit 1
-fi
+}
 
-tar -xzf "${tmp}/${archive}" -C "${tmp}"
-if [[ ! -x "${tmp}/rusllama" || ! -x "${tmp}/agent" ]]; then
-  echo "error: release archive is missing expected binaries" >&2
-  exit 1
-fi
-mkdir -p "${INSTALL_DIR}"
-install -m 0755 "${tmp}/rusllama" "${INSTALL_DIR}/rusllama"
-install -m 0755 "${tmp}/agent" "${INSTALL_DIR}/agent"
-
-echo "Installed rusllama and agent to ${INSTALL_DIR}"
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *) echo "Add this to your shell profile: export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
-esac
-echo "Run: rusllama serve"
+main "$@"

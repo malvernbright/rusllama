@@ -198,7 +198,7 @@ fn ensure_local_settings(st: &AppState) -> Result<(), ApiError> {
     } else {
         Err(ApiError(
             StatusCode::FORBIDDEN,
-            "MCP settings are available only when the server is bound to loopback".into(),
+            "this feature is available only when the server is bound to loopback".into(),
         ))
     }
 }
@@ -348,7 +348,11 @@ struct ProjectReadQuery {
     path: String,
 }
 
-async fn api_project_read(Query(query): Query<ProjectReadQuery>) -> Result<Json<Value>, ApiError> {
+async fn api_project_read(
+    State(st): State<AppState>,
+    Query(query): Query<ProjectReadQuery>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_local_settings(&st)?;
     let path = query.path;
     let result = tokio::task::spawn_blocking(move || -> Result<(String, String)> {
         use std::path::Component;
