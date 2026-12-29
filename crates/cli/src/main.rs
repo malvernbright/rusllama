@@ -1,9 +1,6 @@
 mod chat;
 mod code;
-<<<<<<< HEAD
-=======
 mod hf;
->>>>>>> 5e818e8 (Fix hf pull limit)
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
