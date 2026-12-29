@@ -1,5 +1,9 @@
 mod chat;
 mod code;
+<<<<<<< HEAD
+=======
+mod hf;
+>>>>>>> 5e818e8 (Fix hf pull limit)
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -57,9 +61,9 @@ enum Cmd {
         #[arg(long)]
         ram: Option<f64>,
     },
-    /// Download a model (default: the best recommendation for this machine)
+    /// Download a model: a catalog name, or a Hugging Face owner/repo:QUANT
     Pull {
-        /// Catalog id, optionally with quantization: qwen3-4b or qwen3-4b:Q5_K_M
+        /// qwen3-4b, qwen3-4b:Q5_K_M, or owner/Model-GGUF:Q4_K_M
         model: Option<String>,
     },
     /// Chat with a downloaded model (id, alias, id:quant, or a .gguf path)
@@ -276,6 +280,37 @@ fn print_no_fit(models: &[rusllama_catalog::Model], hw: &HardwareProfile, opts: 
 
 // ------------------------------------------------------------ pull / list / rm
 
+/// Terminal progress line for downloads.
+fn progress_bar() -> impl FnMut(rusllama_registry::Progress) {
+    use std::io::Write;
+    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let mut verifying = false;
+    move |p| {
+        if p.done {
+            eprint!("\r{:<78}\r", "");
+            if !verifying {
+                eprintln!("Download complete. Verifying…");
+                verifying = true;
+            }
+            return;
+        }
+        if last.elapsed() < std::time::Duration::from_millis(120) {
+            return;
+        }
+        last = std::time::Instant::now();
+        let frac = p.downloaded as f64 / p.total.max(1) as f64;
+        let filled = ((frac * 30.0) as usize).min(30);
+        let remaining = p.total.saturating_sub(p.downloaded) as f64;
+        let eta = if p.bytes_per_sec > 1.0 { (remaining / p.bytes_per_sec) as u64 } else { 0 };
+        eprint!(
+            "\r[{}{}] {:>3.0}%  {}/{}  {:.1} MB/s  ETA {}:{:02}  ",
+            "#".repeat(filled), "-".repeat(30 - filled), frac * 100.0,
+            human(p.downloaded), human(p.total), p.bytes_per_sec / 1e6, eta / 60, eta % 60
+        );
+        let _ = std::io::stderr().flush();
+    }
+}
+
 fn human(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 { format!("{:.2} GB", b / 1e9) } else { format!("{:.0} MB", b / 1e6) }
@@ -283,7 +318,9 @@ fn human(bytes: u64) -> String {
 
 fn pull(arg: Option<String>) -> Result<()> {
     use rusllama_registry::pull as rp;
-    use std::io::Write;
+    if let Some(spec) = arg.as_deref().filter(|a| a.contains('/')) {
+        return hf::pull(spec);
+    }
     let hw = HardwareProfile::detect(false);
 
     let plan = rp::plan(arg.as_deref(), &hw)?;
@@ -303,33 +340,7 @@ fn pull(arg: Option<String>) -> Result<()> {
     let remote = rp::locate(&plan)?;
     println!("File:    {} ({})", remote.file, human(remote.size));
 
-    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let mut verifying = false;
-    let has_sha = remote.sha256.is_some();
-    let mut on_progress = |p: rusllama_registry::Progress| {
-        if p.done {
-            eprint!("\r{:<78}\r", "");
-            if has_sha && !verifying {
-                eprintln!("Download complete. Verifying checksum…");
-                verifying = true;
-            }
-            return;
-        }
-        if last.elapsed() < std::time::Duration::from_millis(120) {
-            return;
-        }
-        last = std::time::Instant::now();
-        let frac = p.downloaded as f64 / p.total.max(1) as f64;
-        let filled = (frac * 30.0) as usize;
-        let remaining = (p.total - p.downloaded) as f64;
-        let eta = if p.bytes_per_sec > 1.0 { (remaining / p.bytes_per_sec) as u64 } else { 0 };
-        eprint!(
-            "\r[{}{}] {:>3.0}%  {}/{}  {:.1} MB/s  ETA {}:{:02}  ",
-            "#".repeat(filled), "-".repeat(30 - filled), frac * 100.0,
-            human(p.downloaded), human(p.total), p.bytes_per_sec / 1e6, eta / 60, eta % 60
-        );
-        let _ = std::io::stderr().flush();
-    };
+    let mut on_progress = progress_bar();
 
     let done = rp::fetch(&plan, &remote, &hw, &mut on_progress)?;
     if done.already_present {
@@ -366,10 +377,16 @@ fn rm(spec: &str) -> Result<()> {
         [m] => m.id.clone(),
         _ => name.clone(),
     };
-    let id = id.as_str();
-    let q = q.as_deref();
     let store = rusllama_registry::Store::open();
-    let found = store.find(id, q);
+    let mut found: Vec<_> = store
+        .list()
+        .into_iter()
+        .filter(|m| format!("{}:{}", m.meta.model_id, m.meta.quant) == spec)
+        .collect();
+    let id = id.as_str();
+    if found.is_empty() {
+        found = store.find(id, q.as_deref());
+    }
     match found.as_slice() {
         [] => bail!("no downloaded model matches '{spec}'"),
         [m] => {

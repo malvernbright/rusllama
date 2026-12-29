@@ -47,6 +47,12 @@ cargo build --release
 ./target/release/rusllama rm qwen3-4b
 ```
 
+Any single-file GGUF on Hugging Face works as well, then use the printed `repo:file` name:
+
+```sh
+rusllama pull owner/Model-GGUF:Q4_K_M
+```
+
 Ollama-style names work too: `pull gpt-oss:20b`, `pull qwen3:4b`, `pull llama3.2:1b`.
 `RUSLLAMA_BANDWIDTH=<GB/s>` overrides the measured memory bandwidth for what-if runs.
 
